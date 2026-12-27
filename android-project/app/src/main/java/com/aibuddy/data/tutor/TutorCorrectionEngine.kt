@@ -21,20 +21,30 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 class TutorCorrectionEngine(
-    private val apiKey: String = BuildConfig.GEMINI_API_KEY,
-    private val model: String = "gemini-3.5-flash",
+    private val apiKeyProvider: () -> String = { BuildConfig.GEMINI_API_KEY },
+    private val model: String = "gemini-3.5-flash-lite",
+    private val fallbackModels: List<String> = listOf("gemini-3.5-flash", "gemini-2.5-flash"),
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(15, TimeUnit.SECONDS)
         .build()
 ) {
+    constructor(
+        apiKey: String,
+        model: String = "gemini-3.5-flash-lite"
+    ) : this(
+        apiKeyProvider = { apiKey },
+        model = model
+    )
     companion object {
         private const val TAG = "TutorCorrectionEngine"
     }
 
     private val json = Json {
         ignoreUnknownKeys = true
-        encodeDefaults = true
+        encodeDefaults = false
+        explicitNulls = false
         isLenient = true
     }
 
@@ -80,6 +90,7 @@ class TutorCorrectionEngine(
         utterance: String
     ): Result<TutorFeedback?> = withContext(Dispatchers.IO) {
         val trimmed = utterance.trim()
+        val apiKey = apiKeyProvider().trim()
         if (trimmed.length < 3 || apiKey.isBlank()) {
             return@withContext Result.success(null)
         }
@@ -96,39 +107,52 @@ class TutorCorrectionEngine(
                     )
                 ),
                 generationConfig = GeminiGenerationConfig(
-                    response_mime_type = "application/json",
-                    temperature = 0.2f
+                    response_mime_type = "application/json"
                 )
             )
 
             val requestJson = json.encodeToString(requestBodyObj)
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
+            val candidateModels = listOf(model) + fallbackModels
+            var lastFailure: Exception? = null
 
-            val httpRequest = Request.Builder()
-                .url(url)
-                .post(requestJson.toRequestBody(mediaType))
-                .build()
+            for (currentModel in candidateModels) {
+                try {
+                    val url = "https://generativelanguage.googleapis.com/v1beta/models/$currentModel:generateContent?key=$apiKey"
+                    val httpRequest = Request.Builder()
+                        .url(url)
+                        .post(requestJson.toRequestBody(mediaType))
+                        .build()
 
-            client.newCall(httpRequest).execute().use { response ->
-                val bodyString = response.body?.string() ?: ""
+                    client.newCall(httpRequest).execute().use { response ->
+                        val bodyString = response.body?.string() ?: ""
 
-                if (!response.isSuccessful) {
-                    val errorMsg = "HTTP ${response.code}: $bodyString"
-                    Log.w(TAG, "Tutor correction API error: $errorMsg")
-                    return@withContext Result.failure(IOException(errorMsg))
+                        if (!response.isSuccessful) {
+                            val errorMsg = "HTTP ${response.code}: $bodyString"
+                            safeLogWarning("Tutor correction API error ($currentModel): $errorMsg")
+                            if (response.code == 429 || response.code == 404 || response.code == 503) {
+                                lastFailure = IOException(errorMsg)
+                                return@use
+                            }
+                            return@withContext Result.failure(IOException(errorMsg))
+                        }
+
+                        val geminiResponse = json.decodeFromString<GeminiResponse>(bodyString)
+                        val replyJsonText = geminiResponse.candidates?.firstOrNull()?.content?.parts?.firstOrNull()?.text
+
+                        if (replyJsonText.isNullOrBlank()) {
+                            return@withContext Result.success(null)
+                        }
+
+                        return@withContext parseAnalysisResponse(turnId, trimmed, replyJsonText)
+                    }
+                } catch (e: Exception) {
+                    lastFailure = e
                 }
-
-                val geminiResponse = json.decodeFromString<GeminiResponse>(bodyString)
-                val replyJsonText = geminiResponse.candidates?.firstOrNull()?.content?.parts?.firstOrNull()?.text
-
-                if (replyJsonText.isNullOrBlank()) {
-                    return@withContext Result.success(null)
-                }
-
-                parseAnalysisResponse(turnId, trimmed, replyJsonText)
             }
+
+            Result.failure(lastFailure ?: IOException("Tutor correction unavailable"))
         } catch (e: Exception) {
-            Log.w(TAG, "Exception during utterance analysis: ${e.message}", e)
+            safeLogWarning("Exception during utterance analysis: ${e.message}", e)
             Result.failure(e)
         }
     }

@@ -19,8 +19,24 @@ class ChatViewModel(
     application: Application
 ) : AndroidViewModel(application) {
 
-    private val client: GeminiChatClient = GeminiChatClient()
-    private val tutorCorrectionEngine = com.aibuddy.data.tutor.TutorCorrectionEngine()
+    private val secureApiKeyStore = com.aibuddy.data.security.SecureApiKeyStore.getInstance(application)
+    private val userPreferencesRepository = com.aibuddy.data.preferences.UserPreferencesRepository(application.applicationContext)
+    private val client: GeminiChatClient = GeminiChatClient(
+        apiKeyProvider = { secureApiKeyStore.getApiKey() }
+    )
+    private val tutorCorrectionEngine = com.aibuddy.data.tutor.TutorCorrectionEngine(
+        apiKeyProvider = { secureApiKeyStore.getApiKey() }
+    )
+    @Volatile
+    private var latestPreferences = com.aibuddy.data.preferences.UserPreferences()
+
+    init {
+        viewModelScope.launch {
+            userPreferencesRepository.userPreferencesFlow.collect { prefs ->
+                latestPreferences = prefs
+            }
+        }
+    }
     private val chatHistoryRepository = ChatHistoryRepository.getInstance(application)
     private val practiceHistoryRepository = PracticeHistoryRepository.getInstance(application)
     private val sessionHistoryRepository = com.aibuddy.data.history.SessionHistoryRepository.getInstance(application)
@@ -107,11 +123,14 @@ class ChatViewModel(
         )
 
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val activeScenarioTitle = sessionModeState.value.activeExercise?.roleplayScenario?.title
+            val sessionTitle = activeScenarioTitle
+                ?: "Tutor Bahasa Inggris (${sessionModeState.value.activeMode.displayNameId})"
             sessionHistoryRepository.createOrGetSession(
                 sessionId = sId,
                 modality = "CHAT",
                 primaryMode = sessionModeState.value.activeMode.name,
-                title = "Tutor Bahasa Inggris (${sessionModeState.value.activeMode.displayNameId})"
+                title = sessionTitle
             )
             sessionHistoryRepository.saveMessage(
                 sessionId = sId,
@@ -155,10 +174,13 @@ class ChatViewModel(
                 currentHistory.filter { it != initialGreeting }
             }
 
+            val prefs = latestPreferences
             val result = client.sendMessage(
                 history = combinedHistory,
                 userMessage = trimmed,
-                sessionModeState = sessionModeState.value
+                sessionModeState = sessionModeState.value,
+                englishLevel = prefs.englishLevel,
+                learningGoal = prefs.learningGoal
             )
 
             result.onSuccess { replyText ->
@@ -213,6 +235,55 @@ class ChatViewModel(
                 _isLoading.value = false
             }
         }
+    }
+
+    fun startScenarioChat(scenario: com.aibuddy.domain.practice.PracticeScenarioItem) {
+        val isIndonesian = latestPreferences.language == com.aibuddy.data.preferences.AppLanguage.INDONESIAN
+        val roleplay = scenario.toRoleplayScenario(isIndonesian)
+        conversationRepository.startExercise(
+            com.aibuddy.data.mode.ExerciseProgress(
+                mode = com.aibuddy.data.mode.LearningMode.ROLEPLAY,
+                topicOrTitle = roleplay.title,
+                totalQuestions = 6,
+                currentPrompt = scenario.openingLineEn,
+                roleplayScenario = roleplay
+            )
+        )
+        currentChatSessionId = "chat_scenario_${System.currentTimeMillis()}"
+        chatSequenceOrder = 0
+        _errorMessage.value = null
+        val openingMsg = ChatMessage(
+            text = "**${roleplay.title}**\n\n${scenario.openingLineEn}",
+            isUser = false
+        )
+        _messages.value = listOf(openingMsg)
+        chatHistoryRepository.saveMessages(listOf(openingMsg))
+    }
+
+    fun startUnitRoleplayChat(activity: com.aibuddy.domain.learn.UnitActivity) {
+        val roleplay = activity.roleplayScenario ?: return
+        conversationRepository.startExercise(
+            com.aibuddy.data.mode.ExerciseProgress(
+                mode = com.aibuddy.data.mode.LearningMode.ROLEPLAY,
+                topicOrTitle = roleplay.title,
+                totalQuestions = 6,
+                currentPrompt = activity.roleplayOpeningEn,
+                roleplayScenario = roleplay
+            )
+        )
+        currentChatSessionId = "chat_unit_${activity.id}_${System.currentTimeMillis()}"
+        chatSequenceOrder = 0
+        _errorMessage.value = null
+        val openingMsg = ChatMessage(
+            text = "**${roleplay.title}**\n\n${activity.roleplayOpeningEn}",
+            isUser = false
+        )
+        _messages.value = listOf(openingMsg)
+        chatHistoryRepository.saveMessages(listOf(openingMsg))
+    }
+
+    fun startFreeChat() {
+        conversationRepository.resetToFreeConversation()
     }
 
     fun setLearningMode(mode: com.aibuddy.data.mode.LearningMode) {

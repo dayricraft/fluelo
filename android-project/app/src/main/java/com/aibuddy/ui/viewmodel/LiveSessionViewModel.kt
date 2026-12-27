@@ -32,7 +32,13 @@ class LiveSessionViewModel(application: Application) : AndroidViewModel(applicat
     private val conversationRepository = com.aibuddy.data.repository.ConversationRepository.getInstance()
     private val practiceHistoryRepository = PracticeHistoryRepository.getInstance(application)
     private val sessionHistoryRepository = com.aibuddy.data.history.SessionHistoryRepository.getInstance(application)
-    private val tutorCorrectionEngine = com.aibuddy.data.tutor.TutorCorrectionEngine()
+    private val secureApiKeyStore = com.aibuddy.data.security.SecureApiKeyStore.getInstance(application)
+    private val userPreferencesRepository = com.aibuddy.data.preferences.UserPreferencesRepository(application.applicationContext)
+    private val tutorCorrectionEngine = com.aibuddy.data.tutor.TutorCorrectionEngine(
+        apiKeyProvider = { secureApiKeyStore.getApiKey() }
+    )
+    @Volatile
+    private var latestPreferences = com.aibuddy.data.preferences.UserPreferences()
 
     private var currentSessionId: String? = null
     private var sequenceOrderCounter = 0
@@ -59,6 +65,12 @@ class LiveSessionViewModel(application: Application) : AndroidViewModel(applicat
     private val activeCorrectionJobs = mutableMapOf<String, kotlinx.coroutines.Job>()
 
     init {
+        viewModelScope.launch {
+            userPreferencesRepository.userPreferencesFlow.collect { prefs ->
+                latestPreferences = prefs
+                conversationRepository.setCorrectionPolicy(prefs.correctionPolicy)
+            }
+        }
         // Synchronize live session transcripts with the unified ConversationRepository
         viewModelScope.launch {
             var lastSyncedCount = 0
@@ -286,21 +298,72 @@ class LiveSessionViewModel(application: Application) : AndroidViewModel(applicat
         return success
     }
 
+    fun prepareScenarioForVoice(scenario: com.aibuddy.domain.practice.PracticeScenarioItem) {
+        val isIndonesian = latestPreferences.language == com.aibuddy.data.preferences.AppLanguage.INDONESIAN
+        val roleplay = scenario.toRoleplayScenario(isIndonesian)
+        conversationRepository.startExercise(
+            com.aibuddy.data.mode.ExerciseProgress(
+                mode = com.aibuddy.data.mode.LearningMode.ROLEPLAY,
+                topicOrTitle = roleplay.title,
+                totalQuestions = 6,
+                currentPrompt = scenario.openingLineEn,
+                roleplayScenario = roleplay
+            )
+        )
+    }
+
+    fun prepareUnitRoleplayForVoice(activity: com.aibuddy.domain.learn.UnitActivity) {
+        val roleplay = activity.roleplayScenario ?: return
+        conversationRepository.startExercise(
+            com.aibuddy.data.mode.ExerciseProgress(
+                mode = com.aibuddy.data.mode.LearningMode.ROLEPLAY,
+                topicOrTitle = roleplay.title,
+                totalQuestions = 6,
+                currentPrompt = activity.roleplayOpeningEn,
+                roleplayScenario = roleplay
+            )
+        )
+    }
+
+    fun prepareFreeCall() {
+        conversationRepository.resetToFreeConversation()
+    }
+
     fun startSession(voiceName: String = "Puck") {
+        val activeApiKey = secureApiKeyStore.getApiKey()
         val sId = "voice_session_${System.currentTimeMillis()}"
         currentSessionId = sId
         sequenceOrderCounter = 0
+        val activeScenario = sessionModeState.value.activeExercise?.roleplayScenario
+        val activeTutor = com.aibuddy.ui.components.TutorCharacter.fromId(activeScenario?.tutorId)
+        val resolvedVoice = activeTutor?.defaultVoice ?: voiceName
+        val sessionTitle = activeScenario?.title ?: "Panggilan Suara dengan Buddy"
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             sessionHistoryRepository.createOrGetSession(
                 sessionId = sId,
                 modality = "VOICE",
                 primaryMode = sessionModeState.value.activeMode.name,
-                title = "Panggilan Suara dengan Buddy"
+                title = sessionTitle
             )
         }
+        val prefs = latestPreferences
+        val liveInstruction = com.aibuddy.data.prompt.BuddyPrompts.buildLiveSystemInstruction(
+            englishLevel = prefs.englishLevel,
+            learningGoal = prefs.learningGoal,
+            userName = prefs.userName,
+            activeScenario = activeScenario
+        )
+        val greetingPrompt = if (activeScenario != null) {
+            val opening = sessionModeState.value.activeExercise?.currentPrompt.orEmpty()
+            "[SISTEM: Mulai skenario roleplay '${activeScenario.title}' SEKARANG sebagai '${activeScenario.buddyRole}'. Langsung ucapkan kalimat pembuka singkat dalam bahasa Inggris yang natural (1-2 kalimat), misalnya: \"$opening\".]"
+        } else {
+            null
+        }
         repository.startSession(
-            apiKey = BuildConfig.GEMINI_API_KEY,
-            voiceName = voiceName
+            apiKey = activeApiKey,
+            voiceName = resolvedVoice,
+            systemInstruction = liveInstruction,
+            initialGreetingPrompt = greetingPrompt
         )
     }
 

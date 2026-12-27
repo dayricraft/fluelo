@@ -5,8 +5,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -24,8 +24,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -38,61 +40,34 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aibuddy.data.flashcard.model.FlashcardItem
-import com.aibuddy.ui.theme.FlashcardColorPalette
+import com.aibuddy.ui.components.tactileClickable
+import com.aibuddy.ui.theme.ChromaticLavender
+import com.aibuddy.ui.theme.ChromaticLime
+import com.aibuddy.ui.theme.ChromaticMint
+import com.aibuddy.ui.theme.FlueloChromaticBrush
+import com.aibuddy.ui.theme.SkyCyan
+import com.aibuddy.ui.theme.SoftPink
+import com.aibuddy.ui.theme.accentPurpleInk
 import kotlin.math.abs
 
-data class CardColorTheme(
-    val background: Color,
-    val textColor: Color,
-    val textSecondaryColor: Color,
-    val badgeBackground: Color,
-    val badgeTextColor: Color,
-    val iconButtonBackground: Color,
-    val iconButtonTint: Color,
-    val bookmarkActiveColor: Color,
-    val exampleBoxBackground: Color,
-    val exampleBoxBorder: Color
+private val ModernCardAccents = listOf(
+    ChromaticLavender,
+    ChromaticMint,
+    ChromaticLime,
+    SoftPink,
+    SkyCyan
 )
 
-fun getCardThemeForColor(backgroundColor: Color): CardColorTheme {
-    // Relative luminance calculation for accessibility
-    val luminance = 0.299f * backgroundColor.red + 0.587f * backgroundColor.green + 0.114f * backgroundColor.blue
-    val isDarkBackground = luminance < 0.50f
-
-    return if (isDarkBackground) {
-        CardColorTheme(
-            background = backgroundColor,
-            textColor = Color.White,
-            textSecondaryColor = Color.White.copy(alpha = 0.85f),
-            badgeBackground = Color.White.copy(alpha = 0.22f),
-            badgeTextColor = Color.White,
-            iconButtonBackground = Color.White.copy(alpha = 0.20f),
-            iconButtonTint = Color.White,
-            bookmarkActiveColor = Color(0xFFFFD166),
-            exampleBoxBackground = Color.Black.copy(alpha = 0.25f),
-            exampleBoxBorder = Color.White.copy(alpha = 0.20f)
-        )
-    } else {
-        CardColorTheme(
-            background = backgroundColor,
-            textColor = Color(0xFF0F0F14),
-            textSecondaryColor = Color(0xFF262633),
-            badgeBackground = Color.Black.copy(alpha = 0.12f),
-            badgeTextColor = Color(0xFF0F0F14),
-            iconButtonBackground = Color.Black.copy(alpha = 0.08f),
-            iconButtonTint = Color(0xFF0F0F14),
-            bookmarkActiveColor = Color(0xFFE63946),
-            exampleBoxBackground = Color.Black.copy(alpha = 0.08f),
-            exampleBoxBorder = Color.Black.copy(alpha = 0.12f)
-        )
-    }
-}
-
 fun getFlashcardColor(entryId: Int): Color {
-    val index = abs(entryId) % FlashcardColorPalette.size
-    return FlashcardColorPalette[index]
+    val index = abs(entryId) % ModernCardAccents.size
+    return ModernCardAccents[index]
 }
 
+/**
+ * Modern Fluelo Pastel-Chromatic Vocabulary Card:
+ * Elevated Obsidian/Light surface with delicate per-card chromatic corner wash,
+ * crisp 1.2dp tinted border, tactile audio & bookmark actions, and smooth 3D Y-axis flip.
+ */
 @Composable
 fun VocabularyCardView(
     item: FlashcardItem,
@@ -107,28 +82,48 @@ fun VocabularyCardView(
     hapticFeedbackEnabled: Boolean = true
 ) {
     val haptic = LocalHapticFeedback.current
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val rotation by animateFloatAsState(
         targetValue = if (isFlipped) 180f else 0f,
-        animationSpec = if (reducedMotion) tween(durationMillis = 100) else tween(durationMillis = 380, easing = FastOutSlowInEasing),
+        animationSpec = if (reducedMotion) tween(durationMillis = 100) else tween(durationMillis = 360, easing = FastOutSlowInEasing),
         label = "CardFlipAnimation"
     )
 
-    val theme = remember(cardColor) { getCardThemeForColor(cardColor) }
     val interactionSource = remember { MutableInteractionSource() }
+    val surfaceBase = MaterialTheme.colorScheme.surface
+    val cardWash = remember(cardColor, isDark) {
+        Brush.verticalGradient(
+            colors = listOf(
+                cardColor.copy(alpha = if (isDark) 0.20f else 0.16f),
+                cardColor.copy(alpha = if (isDark) 0.05f else 0.04f),
+                ChromaticLavender.copy(alpha = if (isDark) 0.06f else 0.04f)
+            )
+        )
+    }
+    val cardBorder = remember(cardColor, isDark) {
+        Brush.linearGradient(
+            colors = listOf(
+                cardColor.copy(alpha = if (isDark) 0.55f else 0.65f),
+                ChromaticMint.copy(alpha = if (isDark) 0.25f else 0.35f),
+                ChromaticLavender.copy(alpha = if (isDark) 0.40f else 0.50f)
+            )
+        )
+    }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 400.dp, max = 500.dp)
+            .heightIn(min = 400.dp, max = 490.dp)
             .graphicsLayer {
                 rotationY = rotation
                 cameraDistance = 14f * density
             }
             .clip(RoundedCornerShape(28.dp))
-            .background(theme.background)
+            .background(surfaceBase)
+            .background(cardWash)
             .border(
-                width = 1.dp,
-                color = theme.textColor.copy(alpha = 0.15f),
+                width = 1.2.dp,
+                brush = cardBorder,
                 shape = RoundedCornerShape(28.dp)
             )
             .clickable(
@@ -152,17 +147,15 @@ fun VocabularyCardView(
             }
     ) {
         if (rotation <= 90f) {
-            // FRONT OF CARD
             CardFrontContent(
                 item = item,
-                theme = theme,
+                accentColor = cardColor,
+                isDark = isDark,
                 isSpeaking = isSpeaking,
-                hapticFeedbackEnabled = hapticFeedbackEnabled,
                 onSpeak = onSpeak,
                 onToggleBookmark = onToggleBookmark
             )
         } else {
-            // BACK OF CARD (Counter-rotated by 180 deg so content is NOT mirrored)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -170,9 +163,9 @@ fun VocabularyCardView(
             ) {
                 CardBackContent(
                     item = item,
-                    theme = theme,
+                    accentColor = cardColor,
+                    isDark = isDark,
                     isSpeaking = isSpeaking,
-                    hapticFeedbackEnabled = hapticFeedbackEnabled,
                     onSpeak = onSpeak,
                     onToggleBookmark = onToggleBookmark
                 )
@@ -184,34 +177,37 @@ fun VocabularyCardView(
 @Composable
 private fun CardFrontContent(
     item: FlashcardItem,
-    theme: CardColorTheme,
+    accentColor: Color,
+    isDark: Boolean,
     isSpeaking: Boolean,
-    hapticFeedbackEnabled: Boolean = true,
     onSpeak: () -> Unit,
     onToggleBookmark: () -> Unit
 ) {
-    val haptic = LocalHapticFeedback.current
+    val accentInk = if (isDark) accentColor else accentPurpleInk()
+
     Column(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.SpaceBetween,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Top row: Part of speech badge & Action buttons (Audio Speaker + Bookmark)
+        // Top row: Part of speech badge & Audio + Bookmark pills
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = theme.badgeBackground
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(accentColor.copy(alpha = if (isDark) 0.18f else 0.24f))
+                    .border(1.dp, accentColor.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Text(
                     text = item.entry.partOfSpeech.lowercase(),
-                    color = theme.badgeTextColor,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    color = accentInk,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
                 )
             }
 
@@ -219,83 +215,80 @@ private fun CardFrontContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Front Audio Speaker Button
-                Surface(
-                    shape = CircleShape,
-                    color = if (isSpeaking) theme.badgeTextColor else theme.iconButtonBackground,
+                Box(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(CircleShape)
-                        .clickable(role = Role.Button) {
-                            if (hapticFeedbackEnabled) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
-                            onSpeak()
-                        }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.VolumeUp,
-                            contentDescription = "Dengarkan pengucapan kata ${item.entry.headword}",
-                            tint = if (isSpeaking) theme.background else theme.iconButtonTint,
-                            modifier = Modifier.size(22.dp)
+                        .then(
+                            if (isSpeaking) Modifier.background(FlueloChromaticBrush)
+                            else Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
                         )
-                    }
+                        .tactileClickable(role = Role.Button, onClick = onSpeak),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.VolumeUp,
+                        contentDescription = "Dengarkan ${item.entry.headword}",
+                        tint = if (isSpeaking) Color(0xFF09090B) else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(21.dp)
+                    )
                 }
 
-                // Bookmark Toggle Button
-                Surface(
-                    shape = CircleShape,
-                    color = theme.iconButtonBackground,
+                Box(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(CircleShape)
-                        .clickable(role = Role.Button) {
-                            if (hapticFeedbackEnabled) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
-                            onToggleBookmark()
-                        }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (item.progress.isBookmarked) Icons.Outlined.Bookmark else Icons.Outlined.BookmarkBorder,
-                            contentDescription = if (item.progress.isBookmarked) "Hapus markah" else "Tandai kata",
-                            tint = if (item.progress.isBookmarked) theme.bookmarkActiveColor else theme.iconButtonTint,
-                            modifier = Modifier.size(22.dp)
+                        .then(
+                            if (item.progress.isBookmarked) Modifier.background(FlueloChromaticBrush)
+                            else Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
                         )
-                    }
+                        .tactileClickable(role = Role.Button, onClick = onToggleBookmark),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (item.progress.isBookmarked) Icons.Outlined.Bookmark else Icons.Outlined.BookmarkBorder,
+                        contentDescription = if (item.progress.isBookmarked) "Hapus markah" else "Tandai kata",
+                        tint = if (item.progress.isBookmarked) Color(0xFF09090B) else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(21.dp)
+                    )
                 }
             }
         }
 
-        // Center: Headword prominently displayed + IPA Phonetics
+        // Center: Headword + IPA Phonetics
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(vertical = 24.dp)
+            modifier = Modifier.padding(vertical = 20.dp)
         ) {
             Text(
                 text = item.entry.headword,
-                color = theme.textColor,
+                color = MaterialTheme.colorScheme.onSurface,
                 fontSize = 38.sp,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.ExtraBold,
                 textAlign = TextAlign.Center,
                 lineHeight = 46.sp
             )
 
             if (item.entry.ipa.isNotBlank()) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = item.entry.ipa,
-                    color = theme.textSecondaryColor,
-                    fontSize = 17.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Medium
-                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = item.entry.ipa,
+                        color = accentInk,
+                        fontSize = 15.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
 
-        // Bottom hint: Tap to flip
+        // Bottom hint
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -303,12 +296,12 @@ private fun CardFrontContent(
             Icon(
                 imageVector = Icons.Outlined.TouchApp,
                 contentDescription = null,
-                tint = theme.textSecondaryColor.copy(alpha = 0.7f),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(16.dp)
             )
             Text(
                 text = "Ketuk untuk melihat arti",
-                color = theme.textSecondaryColor.copy(alpha = 0.8f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium
             )
@@ -319,13 +312,13 @@ private fun CardFrontContent(
 @Composable
 private fun CardBackContent(
     item: FlashcardItem,
-    theme: CardColorTheme,
+    accentColor: Color,
+    isDark: Boolean,
     isSpeaking: Boolean,
-    hapticFeedbackEnabled: Boolean = true,
     onSpeak: () -> Unit,
     onToggleBookmark: () -> Unit
 ) {
-    val haptic = LocalHapticFeedback.current
+    val accentInk = if (isDark) accentColor else accentPurpleInk()
     val scrollState = rememberScrollState()
 
     Column(
@@ -335,7 +328,6 @@ private fun CardBackContent(
         verticalArrangement = Arrangement.SpaceBetween
     ) {
         Column {
-            // Header: Category, Headword & Action buttons
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -343,24 +335,26 @@ private fun CardBackContent(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = theme.badgeBackground
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(accentColor.copy(alpha = if (isDark) 0.18f else 0.24f))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         Text(
                             text = item.entry.partOfSpeech.lowercase(),
-                            color = theme.badgeTextColor,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            color = accentInk,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
                         )
                     }
 
                     Text(
                         text = item.entry.headword,
-                        color = theme.textSecondaryColor,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -370,96 +364,86 @@ private fun CardBackContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Back Audio Speaker Button
-                    Surface(
-                        shape = CircleShape,
-                        color = if (isSpeaking) theme.badgeTextColor else theme.iconButtonBackground,
+                    Box(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(CircleShape)
-                            .clickable(role = Role.Button) {
-                                if (hapticFeedbackEnabled) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                }
-                                onSpeak()
-                            }
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.VolumeUp,
-                                contentDescription = "Dengarkan pengucapan kata ${item.entry.headword}",
-                                tint = if (isSpeaking) theme.background else theme.iconButtonTint,
-                                modifier = Modifier.size(20.dp)
+                            .then(
+                                if (isSpeaking) Modifier.background(FlueloChromaticBrush)
+                                else Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
                             )
-                        }
+                            .tactileClickable(role = Role.Button, onClick = onSpeak),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.VolumeUp,
+                            contentDescription = "Dengarkan ${item.entry.headword}",
+                            tint = if (isSpeaking) Color(0xFF09090B) else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(19.dp)
+                        )
                     }
 
-                    // Bookmark Button
-                    Surface(
-                        shape = CircleShape,
-                        color = theme.iconButtonBackground,
+                    Box(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(CircleShape)
-                            .clickable(role = Role.Button) {
-                                if (hapticFeedbackEnabled) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                }
-                                onToggleBookmark()
-                            }
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (item.progress.isBookmarked) Icons.Outlined.Bookmark else Icons.Outlined.BookmarkBorder,
-                                contentDescription = if (item.progress.isBookmarked) "Hapus markah" else "Tandai kata",
-                                tint = if (item.progress.isBookmarked) theme.bookmarkActiveColor else theme.iconButtonTint,
-                                modifier = Modifier.size(20.dp)
+                            .then(
+                                if (item.progress.isBookmarked) Modifier.background(FlueloChromaticBrush)
+                                else Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
                             )
-                        }
+                            .tactileClickable(role = Role.Button, onClick = onToggleBookmark),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (item.progress.isBookmarked) Icons.Outlined.Bookmark else Icons.Outlined.BookmarkBorder,
+                            contentDescription = if (item.progress.isBookmarked) "Hapus markah" else "Tandai kata",
+                            tint = if (item.progress.isBookmarked) Color(0xFF09090B) else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(19.dp)
+                        )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
-            // Indonesian Primary Meaning
             Text(
                 text = item.entry.meaningsId,
-                color = theme.textColor,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-                lineHeight = 30.sp
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 25.sp,
+                fontWeight = FontWeight.ExtraBold,
+                lineHeight = 31.sp
             )
 
             if (item.entry.ipa.isNotBlank()) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = item.entry.ipa,
-                    color = theme.textSecondaryColor,
-                    fontSize = 15.sp,
+                    color = accentInk,
+                    fontSize = 14.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Medium
                 )
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(20.dp))
 
-            // English Example & Translation Box
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = theme.exampleBoxBackground,
+            // Example box
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
                     .border(
                         width = 1.dp,
-                        color = theme.exampleBoxBorder,
+                        color = accentColor.copy(alpha = 0.28f),
                         shape = RoundedCornerShape(16.dp)
                     )
+                    .padding(16.dp)
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+                Column {
                     Text(
                         text = "CONTOH KALIMAT",
-                        color = theme.textSecondaryColor.copy(alpha = 0.9f),
+                        color = accentInk,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.8.sp
@@ -468,8 +452,8 @@ private fun CardBackContent(
                     Spacer(modifier = Modifier.height(6.dp))
 
                     Text(
-                        text = "“${item.entry.exampleEn}”",
-                        color = theme.textColor,
+                        text = "\"${item.entry.exampleEn}\"",
+                        color = MaterialTheme.colorScheme.onSurface,
                         fontSize = 15.sp,
                         fontStyle = FontStyle.Italic,
                         lineHeight = 22.sp
@@ -479,7 +463,7 @@ private fun CardBackContent(
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = item.entry.exampleId,
-                            color = theme.textSecondaryColor,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 13.sp,
                             lineHeight = 18.sp
                         )
@@ -488,16 +472,15 @@ private fun CardBackContent(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
-        // Bottom hint: Tap to flip back
         Box(
             modifier = Modifier.fillMaxWidth(),
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = "Ketuk kartu untuk kembali ke depan",
-                color = theme.textSecondaryColor.copy(alpha = 0.7f),
+                text = "Ketuk kartu untuk kembali",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium
             )

@@ -23,6 +23,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        com.aibuddy.audio.UiSoundEffects.init(this)
 
         setContent {
             val userPreferences by settingsViewModel.userPreferences.collectAsState()

@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -46,8 +47,11 @@ import com.aibuddy.live.AudioSessionState
 import com.aibuddy.live.LiveTranscriptEntry
 import com.aibuddy.ui.components.BuddyAvatar
 import com.aibuddy.ui.components.ChromaticCatCharacter
+import com.aibuddy.ui.components.EditorialTutorAvatar
 import com.aibuddy.ui.components.MarkdownText
 import com.aibuddy.ui.components.RadialGradientBackground
+import com.aibuddy.ui.components.TutorCharacter
+import com.aibuddy.ui.components.toTutorMood
 import com.aibuddy.ui.theme.*
 import com.aibuddy.ui.viewmodel.TranscriptSheetState
 
@@ -75,6 +79,7 @@ fun ConversationScreen(
     onToggleTranscript: () -> Unit,
     onSetTranscriptSheetState: (TranscriptSheetState) -> Unit,
     onSendTextMessage: (String) -> Unit,
+    autoStartCall: Boolean = false,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -88,19 +93,37 @@ fun ConversationScreen(
         )
     }
 
+    val isIndonesian = userPreferences.language == AppLanguage.INDONESIAN
+    val listState = rememberLazyListState()
+    var inCallInputText by remember { mutableStateOf("") }
+    var showModeSheet by remember { mutableStateOf(false) }
+    var didAutoStart by remember { mutableStateOf(false) }
+    val activeTutor = remember(sessionModeState.activeExercise?.roleplayScenario?.tutorId) {
+        TutorCharacter.fromId(sessionModeState.activeExercise?.roleplayScenario?.tutorId)
+    }
+    val activeSpeakerName = activeTutor?.displayName ?: "Buddy"
+    val effectiveVoice = activeTutor?.defaultVoice ?: userPreferences.aiVoice
+
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         hasMicPermission = isGranted
         if (isGranted) {
-            onToggleCall(userPreferences.aiVoice)
+            onToggleCall(effectiveVoice)
         }
     }
 
-    val isIndonesian = userPreferences.language == AppLanguage.INDONESIAN
-    val listState = rememberLazyListState()
-    var inCallInputText by remember { mutableStateOf("") }
-    var showModeSheet by remember { mutableStateOf(false) }
+    // Seamless auto-start when launched from Call tab or a Practice Voice scenario
+    LaunchedEffect(autoStartCall) {
+        if (autoStartCall && !didAutoStart && sessionState == AudioSessionState.IDLE) {
+            didAutoStart = true
+            if (hasMicPermission) {
+                onToggleCall(effectiveVoice)
+            } else {
+                permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
 
     // Auto-scroll transcript when new items arrive
     LaunchedEffect(transcripts.size, transcripts.lastOrNull()?.text?.length) {
@@ -226,12 +249,12 @@ fun ConversationScreen(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
-                                    .background(NeonLime)
+                                    .background(FlueloChromaticBrush)
                                     .padding(horizontal = 12.dp, vertical = 4.dp)
                             ) {
                                 Text(
-                                    text = "AI Buddy",
-                                    color = Color.Black,
+                                    text = activeTutor?.displayName ?: "AI Buddy",
+                                    color = Color(0xFF09090B),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -266,7 +289,7 @@ fun ConversationScreen(
                             )
 
                             Text(
-                                text = getStatusLabel(sessionState, isIndonesian),
+                                text = getStatusLabel(sessionState, isIndonesian, activeSpeakerName),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium
@@ -376,12 +399,65 @@ fun ConversationScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center
                             ) {
-                                ChromaticCatCharacter(
-                                    sessionState = sessionState,
-                                    audioAmplitude = activeAmplitude,
-                                    reducedMotion = userPreferences.reducedMotion,
-                                    modifier = Modifier.size(230.dp)
-                                )
+                                if (activeTutor != null) {
+                                    // Live speech-reactive chromatic halo around tutor portrait
+                                    val haloScale by animateFloatAsState(
+                                        targetValue = if (sessionState == AudioSessionState.BUDDY_SPEAKING || sessionState == AudioSessionState.USER_SPEAKING) {
+                                            1.03f + (activeAmplitude.coerceIn(0f, 1f) * 0.14f)
+                                        } else {
+                                            1.0f
+                                        },
+                                        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMediumLow),
+                                        label = "tutor_halo_scale"
+                                    )
+                                    val haloAlpha by animateFloatAsState(
+                                        targetValue = when (sessionState) {
+                                            AudioSessionState.BUDDY_SPEAKING -> 0.34f + (activeAmplitude.coerceIn(0f, 1f) * 0.25f)
+                                            AudioSessionState.USER_SPEAKING -> 0.26f + (activeAmplitude.coerceIn(0f, 1f) * 0.20f)
+                                            AudioSessionState.LISTENING -> 0.14f
+                                            else -> 0f
+                                        },
+                                        animationSpec = tween(220),
+                                        label = "tutor_halo_alpha"
+                                    )
+                                    Box(
+                                        modifier = Modifier.size(244.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (haloAlpha > 0.01f) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(226.dp)
+                                                    .scale(haloScale)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        Brush.radialGradient(
+                                                            listOf(
+                                                                ChromaticLavender.copy(alpha = haloAlpha),
+                                                                ChromaticMint.copy(alpha = haloAlpha * 0.65f),
+                                                                Color.Transparent
+                                                            )
+                                                        )
+                                                    )
+                                            )
+                                        }
+                                        EditorialTutorAvatar(
+                                            tutor = activeTutor,
+                                            size = 216.dp,
+                                            mood = sessionState.toTutorMood(),
+                                            audioAmplitude = activeAmplitude,
+                                            borderColor = if (sessionState == AudioSessionState.BUDDY_SPEAKING) ChromaticLime else activeTutor.ringColor,
+                                            borderWidth = 3.dp
+                                        )
+                                    }
+                                } else {
+                                    ChromaticCatCharacter(
+                                        sessionState = sessionState,
+                                        audioAmplitude = activeAmplitude,
+                                        reducedMotion = userPreferences.reducedMotion,
+                                        modifier = Modifier.size(230.dp)
+                                    )
+                                }
 
                                 Spacer(modifier = Modifier.height(20.dp))
 
@@ -406,7 +482,7 @@ fun ConversationScreen(
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 Text(
-                                                    text = if (latestTurn.sender == "Buddy") "Buddy" else (if (isIndonesian) "Anda" else "You"),
+                                                    text = if (latestTurn.sender == "Buddy") activeSpeakerName else (if (isIndonesian) "Anda" else "You"),
                                                     color = if (latestTurn.sender == "Buddy") SoftPurple else NeonLime,
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.Bold
@@ -482,7 +558,7 @@ fun ConversationScreen(
                             isMuted = isMuted,
                             sessionState = sessionState,
                             hasMicPermission = hasMicPermission,
-                            aiVoice = userPreferences.aiVoice,
+                            aiVoice = effectiveVoice,
                             reducedMotion = userPreferences.reducedMotion,
                             hapticFeedbackEnabled = userPreferences.hapticFeedbackEnabled,
                             onToggleMute = onToggleMute,
@@ -493,19 +569,30 @@ fun ConversationScreen(
                     }
 
                     TranscriptSheetState.PEEK -> {
-                        // Top: Compact Mascot (continues to animate audio amplitude)
+                        // Top: Compact Mascot or Editorial Tutor Portrait
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(140.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            ChromaticCatCharacter(
-                                sessionState = sessionState,
-                                audioAmplitude = activeAmplitude,
-                                reducedMotion = userPreferences.reducedMotion,
-                                modifier = Modifier.size(130.dp)
-                            )
+                            if (activeTutor != null) {
+                                EditorialTutorAvatar(
+                                    tutor = activeTutor,
+                                    size = 118.dp,
+                                    mood = sessionState.toTutorMood(),
+                                    audioAmplitude = activeAmplitude,
+                                    borderColor = if (sessionState == AudioSessionState.BUDDY_SPEAKING) NeonLime else activeTutor.ringColor,
+                                    borderWidth = 2.5.dp
+                                )
+                            } else {
+                                ChromaticCatCharacter(
+                                    sessionState = sessionState,
+                                    audioAmplitude = activeAmplitude,
+                                    reducedMotion = userPreferences.reducedMotion,
+                                    modifier = Modifier.size(130.dp)
+                                )
+                            }
                         }
 
                         // Bottom: Peek Sheet with Recent Turns + In-Call Text Input
@@ -727,7 +814,7 @@ fun ConversationScreen(
                                         onSendTextMessage(text)
                                         inCallInputText = ""
                                     },
-                                    placeholder = if (isIndonesian) "Ketik pesan ke Buddy..." else "Type message to Buddy..."
+                                    placeholder = if (isIndonesian) "Ketik pesan ke $activeSpeakerName..." else "Type message to $activeSpeakerName..."
                                 )
                             }
                         }
@@ -767,7 +854,7 @@ fun ConversationScreen(
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     }
                                     if (hasMicPermission) {
-                                        onToggleCall(userPreferences.aiVoice)
+                                        onToggleCall(effectiveVoice)
                                     } else {
                                         permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                     }
@@ -895,7 +982,12 @@ private fun VoiceControlsBar(
                 .size(72.dp)
                 .scale((if (isCallActive) pulseScale else 1f) * pressScale)
                 .clip(CircleShape)
-                .background(if (isCallActive) NeonLime else MaterialTheme.colorScheme.surfaceVariant)
+                .then(
+                    if (isCallActive) Modifier.background(FlueloChromaticBrush)
+                    else Modifier
+                        .background(MaterialTheme.colorScheme.surface)
+                        .border(1.5.dp, FlueloChromaticBorderBrush, CircleShape)
+                )
                 .clickable(
                     interactionSource = callInteractionSource,
                     indication = null,
@@ -915,7 +1007,7 @@ private fun VoiceControlsBar(
             Icon(
                 imageVector = if (isCallActive) Icons.Default.CallEnd else Icons.Default.Call,
                 contentDescription = if (isCallActive) "Akhiri Sesi" else "Mulai Sesi",
-                tint = if (isCallActive) Color.Black else NeonLime,
+                tint = if (isCallActive) Color(0xFF09090B) else accentPurpleInk(),
                 modifier = Modifier.size(32.dp)
             )
         }
@@ -1087,7 +1179,11 @@ private fun ConversationTranscriptBubble(
     }
 }
 
-private fun getStatusLabel(state: AudioSessionState, isIndonesian: Boolean): String {
+private fun getStatusLabel(
+    state: AudioSessionState,
+    isIndonesian: Boolean,
+    speakerName: String = "Buddy"
+): String {
     return when (state) {
         AudioSessionState.IDLE -> if (isIndonesian) "Siap" else "Ready"
         AudioSessionState.CONNECTING -> if (isIndonesian) "Menghubungkan..." else "Connecting..."
@@ -1095,7 +1191,7 @@ private fun getStatusLabel(state: AudioSessionState, isIndonesian: Boolean): Str
         AudioSessionState.LISTENING -> if (isIndonesian) "Mendengarkan..." else "Listening..."
         AudioSessionState.USER_SPEAKING -> if (isIndonesian) "Anda Berbicara" else "You Speaking"
         AudioSessionState.PROCESSING -> if (isIndonesian) "Memproses..." else "Processing..."
-        AudioSessionState.BUDDY_SPEAKING -> if (isIndonesian) "Buddy Berbicara" else "Buddy Speaking"
+        AudioSessionState.BUDDY_SPEAKING -> if (isIndonesian) "$speakerName Berbicara" else "$speakerName Speaking"
         AudioSessionState.INTERRUPTED -> if (isIndonesian) "Terinterupsi" else "Interrupted"
         AudioSessionState.RECONNECTING -> if (isIndonesian) "Menghubungkan Ulang..." else "Reconnecting..."
         AudioSessionState.ERROR -> if (isIndonesian) "Terjadi Kesalahan" else "Error"

@@ -4,7 +4,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,18 +29,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.aibuddy.R
 import com.aibuddy.data.chat.ChatMessage
 import com.aibuddy.data.mode.LearningMode
 import com.aibuddy.data.mode.SessionModeState
 import com.aibuddy.ui.components.BuddyAvatar
+import com.aibuddy.ui.components.EditorialTutorAvatar
 import com.aibuddy.ui.components.ExerciseProgressCard
+import com.aibuddy.ui.components.FlueloBrandMark
 import com.aibuddy.ui.components.MarkdownText
 import com.aibuddy.ui.components.RadialGradientBackground
+import com.aibuddy.ui.components.TutorCharacter
+import com.aibuddy.ui.components.TutorMood
 import com.aibuddy.ui.theme.NeonLime
 import com.aibuddy.ui.theme.SoftPurple
 
@@ -145,6 +146,10 @@ fun ChatScreen(
         )
     }
 
+    val activeTutor = remember(sessionModeState.activeExercise?.roleplayScenario?.tutorId) {
+        TutorCharacter.fromId(sessionModeState.activeExercise?.roleplayScenario?.tutorId)
+    }
+
     RadialGradientBackground(
         glowColor = SoftPurple,
         glowStrength = 0.35f
@@ -160,24 +165,35 @@ fun ChatScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_app_logo),
-                                contentDescription = "Fluelo",
-                                modifier = Modifier.size(32.dp)
-                            )
+                            if (activeTutor != null) {
+                                EditorialTutorAvatar(
+                                    tutor = activeTutor,
+                                    size = 38.dp,
+                                    mood = if (isLoading) TutorMood.THINKING else TutorMood.IDLE,
+                                    borderWidth = 1.5.dp
+                                )
+                            } else {
+                                FlueloBrandMark(
+                                    size = 34.dp,
+                                    contentDesc = "Fluelo"
+                                )
+                            }
                             Column {
                                 Text(
-                                    text = "Chat with Buddy",
+                                    text = activeTutor?.displayName ?: "Buddy Chat",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
-                                Text(
-                                    text = "Gemini Flash",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 11.sp
-                                )
+                                val scenarioTitle = sessionModeState.activeExercise?.roleplayScenario?.title
+                                if (!scenarioTitle.isNullOrBlank()) {
+                                    Text(
+                                        text = scenarioTitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 11.sp
+                                    )
+                                }
                             }
                         }
                     },

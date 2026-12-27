@@ -1,48 +1,80 @@
-# Fluelo (AI Buddy) — Android Agent Handoff
+# Fluelo
 
-**Status:** Milestone 06 (Final UX Polish, Performance Optimization, Reliability & Signed Android Release) **COMPLETED & VERIFIED** on physical Samsung Galaxy A55 5G hardware. All milestones (M0 through M6) are 100% complete.  
-**Owner:** user (product decisions). **Implementer:** Antigravity coding agent.  
-**Platform:** Android only; Kotlin + Jetpack Compose. **Use case:** personal/private AI English speaking companion.
+**Fluelo** is a native Android English speaking & learning companion built with **Kotlin + Jetpack Compose** and powered by **Gemini Live API** (real-time bidirectional voice) and **Gemini Flash** (text chat & grammar feedback) using a privacy-first **BYOK (Bring Your Own Key)** model.
 
----
-
-## Progress Roadmap & Current State
-
-- [x] **M0 — Voice AI Feasibility**: Bidirectional live audio with Gemini Live (`gemini-3.8-live`) over WebSocket, 16kHz PCM hardware AEC capture, 24kHz speakerphone playback with jitter buffer, sub-second TTFA (~490-970ms), instant client-side barge-in.
-- [x] **M1 — Android Foundation**: Single-Activity Jetpack Compose MVVM architecture, Bento Grid Home dashboard, dedicated Gemini 2.5 Flash English Tutor chat room, procedural Canvas Chromatic Cat mascot, ambient radial gradient, Jetpack DataStore preferences.
-- [x] **M2 — Unified Voice + Chat**: Shared conversation context between voice and text, 3-state in-call transcript drawer (`HIDDEN`, `PEEK`, `EXPANDED`), dual-modality in-call text injection over live WebSocket, background audio persistence with active call banner.
-- [x] **M3 — Tutor & Correction Engine**: Dual-Engine architecture (live voice + async Gemini 2.5 Flash analysis), turn-end selective hybrid corrections, structured written feedback cards (`TutorCorrectionCard`) with Indonesian grammar explanation, spoken notes, strikethrough error visualization.
-- [x] **M4 — Dynamic Skills & Mode Switching**: 4 core learning modes (`FREE_CONVERSATION`, `VOCABULARY`, `GRAMMAR`, `ROLEPLAY`), two-tier zero-cost intent router distinguishing persistent mode shifts from temporary questions, in-call WebSocket prompt steering, interactive exercise progress card.
-- [x] **M4.5 — Vocabulary Flashcards**: Offline curated dataset of 3,000 words pre-enriched with US IPA, part-of-speech, and contextual bilingual sentences; Option A deterministic queue scheduler (seed 42); 3D Y-axis flip cards with anti-mirroring; active recall reset invariant; native Android TTS.
-- [x] **M5 — Local History, Learning Memory & Session Summaries**: Room Database V2 architecture with manual `MIGRATION_1_2` preserving 100% of flashcard data, turn persistence isolated on `Dispatchers.IO`, 100% offline deterministic grounded summaries (`SessionSummaryGenerator`), transparent learning memory signals, read-only `SessionDetailScreen`, and UI cleanliness polish.
-- [x] **M6 — Final UX Polish, Performance Optimization, Reliability & Signed Android Release**: Mascot per-frame allocation elimination, tactile haptic feedback & reduced motion accessibility, navigation enter/exit transitions, WCAG 44dp touch target enforcement, ProGuard keep rules, `versionName = "1.0.0"`, signed release APK build (`12.65 MB`), and 98.85% smooth frame performance verified on physical Samsung Galaxy A55 5G.
+Practice English naturally with bilingual Indonesian/English support, structured progressive lessons, real-life roleplay scenarios, offline vocabulary flashcards, and live voice conversations directly on your Android phone with no subscriptions or login walls.
 
 ---
 
-## Production Release Artifacts
+## App Preview
 
-- **Signed Release APK**: `android-project/app/build/outputs/apk/release/app-release.apk` (12.65 MB)
-- **Version**: `1.0.0` (Version Code 1)
-- **Package Name**: `com.aibuddy`
+<table>
+  <tr>
+    <td align="center"><img src="assets/screenshots/01-learn.jpg" width="210" alt="Learn Tab" /><br /><sub><b>Learn</b> (10 Progressive Units)</sub></td>
+    <td align="center"><img src="assets/screenshots/02-practice.jpg" width="210" alt="Practice Tab" /><br /><sub><b>Practice</b> (21 Roleplay Scenarios)</sub></td>
+    <td align="center"><img src="assets/screenshots/03-call.jpg" width="210" alt="Call Tab" /><br /><sub><b>Call</b> (Live Voice with Buddy)</sub></td>
+    <td align="center"><img src="assets/screenshots/04-profile.jpg" width="210" alt="Profile Tab" /><br /><sub><b>Profile</b> (Streak & Calendar)</sub></td>
+  </tr>
+</table>
 
 ---
 
-## Toolchain & Build Commands
+## Key Features
 
-- **OS / JDK**: Windows 11 / Microsoft OpenJDK 17 (`C:\Program Files\Microsoft\jdk-17.0.21.21-hotspot`)
-- **Android SDK**: `C:\Users\ahmad\AppData\Local\Android\Sdk` (compileSdk 35, targetSdk 35, minSdk 26)
-- **Unit Tests (53 tests across 9 suites)**:
-  ```powershell
-  cd android-project
-  .\gradlew.bat testDebugUnitTest
-  ```
-- **Assemble Signed Release APK**:
-  ```powershell
-  cd android-project
-  .\gradlew.bat assembleRelease
-  ```
-- **Install & Run on Physical Device**:
-  ```powershell
-  adb -s RRCX408EXYZ install -r android-project/app/build/outputs/apk/release/app-release.apk
-  adb -s RRCX408EXYZ shell am start -n com.aibuddy/.MainActivity
-  ```
+- **10 Progressive Learning Units (30 Activities):** Structured path from Self Introduction to Career Interviews, combining instant **Reading Exercises** (native Android speech recognition + real-time pronunciation scoring), **Grammar Builder**, and **Voice/Chat Roleplay**.
+- **3 Distinct Editorial Tutors + Buddy:** Learn with **Shafia** (`Aoede`), **Olive** (`Leda`), and **Kevin** (`Puck`) across curriculum units and 21 real-life practice topics, or talk freely anytime with **Buddy** in free Call and Buddy Chat.
+- **Low-Latency Bidirectional Voice:** Native WebSocket pipeline to `gemini-3.8-live` with 40ms PCM capture, hardware echo cancellation & noise suppression, server-side VAD, natural barge-in, smart Bluetooth/headset routing, and seamless session resumption.
+- **Bilingual Indonesian & English Support:** Switch spontaneously between Indonesian and English in voice or text with selective end-of-turn grammar tips.
+- **Interactive Flashcards:** Offline vocabulary deck with 3D flip animation, US English TTS pronunciation, bookmarks, and explore/review modes.
+- **Real Local Streak & History:** Tracks completed exercises, voice sessions, and chat sessions locally with Room + DataStore and a monthly Streak Calendar.
+- **Multi-User BYOK Privacy:** Your Gemini API key is encrypted locally via Android Keystore (`AES-256-GCM`) and never leaves your device except to call Google's Gemini API directly. Zero backend, zero accounts, zero tracking.
+- **In-App Updates:** Built-in GitHub Releases update checker for seamless in-place APK upgrades.
+
+---
+
+## Download & Getting Started (Android APK)
+
+1. Download the latest signed release APK from [**GitHub Releases**](https://github.com/dayricraft/fluelo/releases/latest) (Android 8.0 / API 26+).
+2. Install the APK and complete the quick 3-step onboarding.
+3. Get your own Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey), paste it in **Onboarding** or **Profile -> Settings -> Manage API Key**, and tap **Test & Save**.
+
+---
+
+## Tech Stack
+
+- **Language & UI:** Kotlin, Jetpack Compose, Material 3, Custom Compose Canvas vector mascots & tutors
+- **AI & Audio:** Gemini Live WebSocket API (`BidiGenerateContent`), Gemini Flash REST API, OkHttp, Android `AudioRecord` / `AudioTrack` (`PERFORMANCE_MODE_LOW_LATENCY`), `SpeechRecognizer`, `TextToSpeech`, `SoundPool`
+- **Storage & Security:** Room Database, Jetpack DataStore, Android Keystore (`AES-256-GCM`), Kotlinx Serialization
+- **Build & Packaging:** Gradle Kotlin DSL, KSP, R8 minification & resource shrinking (`~2.7 MB` release APK)
+
+---
+
+## Build Locally
+
+```bash
+cd android-project
+./gradlew testDebugUnitTest assembleDebug
+```
+
+For signed release builds, create `android-project/keystore.properties` (gitignored):
+
+```properties
+storeFile=fluelo-release.jks
+storePassword=YOUR_STORE_PASSWORD
+keyAlias=fluelo-release
+keyPassword=YOUR_KEY_PASSWORD
+```
+
+Then run:
+
+```bash
+./gradlew assembleRelease
+```
+
+---
+
+## Contact
+
+- **Website:** [hariri-portfolio.vercel.app](https://hariri-portfolio.vercel.app/)
+- **Instagram:** [@hrrrl_](https://www.instagram.com/hrrrl_/?hl=en)
+- **WhatsApp:** [Chat via WhatsApp](https://wa.me/6281319670828)

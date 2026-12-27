@@ -3,6 +3,7 @@ package com.aibuddy.audio
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
@@ -17,14 +18,16 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
 /**
- * Streams 24kHz 16-bit mono PCM audio from Gemini Live API.
- * Routes audio through communication speakerphone and supports zero-latency buffer flushing.
+ * Low-latency 24kHz 16-bit mono PCM playback stream for Gemini Live API.
+ * Uses PERFORMANCE_MODE_LOW_LATENCY, smart headset/Bluetooth/speaker routing,
+ * proper AudioFocus lifecycle, and instant buffer flushing for crisp barge-in.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class AudioPlaybackService(private val context: Context) {
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var audioTrack: AudioTrack? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
     private val isPlaying = AtomicBoolean(false)
     private var playbackJob: Job? = null
     private val audioChannel = Channel<ByteArray>(Channel.UNLIMITED)
@@ -50,7 +53,8 @@ class AudioPlaybackService(private val context: Context) {
         }
 
         try {
-            setupSpeakerphoneRouting()
+            requestVoiceAudioFocus()
+            setupSmartAudioRouting()
 
             audioTrack = AudioTrack.Builder()
                 .setAudioAttributes(
@@ -66,8 +70,9 @@ class AudioPlaybackService(private val context: Context) {
                         .setChannelMask(AudioConfig.OUTPUT_CHANNEL_CONFIG)
                         .build()
                 )
-                .setBufferSizeInBytes(minBufferSize * 4)
+                .setBufferSizeInBytes(minBufferSize * 3)
                 .setTransferMode(AudioTrack.MODE_STREAM)
+                .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
                 .build()
 
             if (audioTrack?.state != AudioTrack.STATE_INITIALIZED) {
@@ -78,14 +83,15 @@ class AudioPlaybackService(private val context: Context) {
             }
 
             isPlaying.set(true)
-            Log.d("AudioPlayback", "AudioTrack initialized successfully in communication mode")
+            Log.d("AudioPlayback", "AudioTrack initialized (LOW_LATENCY, 24kHz mono)")
 
             playbackJob = scope.launch(Dispatchers.IO) {
                 var bufferedInBurst = 0
-                val prebufferThresholdBytes = 4800 // ~100ms at 24kHz 16-bit mono
+                // 40ms prebuffer at 24kHz 16-bit mono (1920 bytes) -> ultra-fast first-audio start without crackles
+                val prebufferThresholdBytes = 1920
 
                 while (isActive && isPlaying.get()) {
-                    val chunk = withTimeoutOrNull(350) {
+                    val chunk = withTimeoutOrNull(300) {
                         audioChannel.receiveCatching().getOrNull()
                     }
 
@@ -107,7 +113,6 @@ class AudioPlaybackService(private val context: Context) {
                             }
                         }
                     } else {
-                        // 350ms with no audio chunks: turn paused or complete
                         if (_isSpeaking.value) {
                             _isSpeaking.value = false
                             _amplitude.value = 0f
@@ -126,30 +131,74 @@ class AudioPlaybackService(private val context: Context) {
         }
     }
 
-    private fun setupSpeakerphoneRouting() {
+    private fun requestVoiceAudioFocus() {
+        try {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(attrs)
+                .setAcceptsDelayedFocusGain(false)
+                .setOnAudioFocusChangeListener { change ->
+                    if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT || change == AudioManager.AUDIOFOCUS_LOSS) {
+                        clearAndInterrupt()
+                    }
+                }
+                .build()
+            audioFocusRequest = req
+            audioManager.requestAudioFocus(req)
+        } catch (e: Exception) {
+            Log.w("AudioPlayback", "AudioFocus request failed", e)
+        }
+    }
+
+    private fun abandonVoiceAudioFocus() {
+        try {
+            audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+            audioFocusRequest = null
+        } catch (_: Exception) {}
+    }
+
+    private fun setupSmartAudioRouting() {
         try {
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val speakerDevice = audioManager.availableCommunicationDevices.firstOrNull {
+                val devices = audioManager.availableCommunicationDevices
+                // Prefer connected Bluetooth/wired headset if present; otherwise crisp built-in speakerphone
+                val preferredHeadset = devices.firstOrNull { d ->
+                    d.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                        d.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        d.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                        d.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                        d.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                }
+                val targetDevice = preferredHeadset ?: devices.firstOrNull {
                     it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
                 }
-                if (speakerDevice != null) {
-                    val success = audioManager.setCommunicationDevice(speakerDevice)
-                    Log.d("AudioPlayback", "setCommunicationDevice(BUILTIN_SPEAKER): $success")
+                if (targetDevice != null) {
+                    val ok = audioManager.setCommunicationDevice(targetDevice)
+                    Log.d("AudioPlayback", "setCommunicationDevice(${targetDevice.type}): $ok")
                 } else {
                     @Suppress("DEPRECATION")
                     audioManager.isSpeakerphoneOn = true
                 }
             } else {
+                val hasExternal = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { d ->
+                    d.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                        d.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                        d.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        d.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                }
                 @Suppress("DEPRECATION")
-                audioManager.isSpeakerphoneOn = true
+                audioManager.isSpeakerphoneOn = !hasExternal
             }
         } catch (e: Exception) {
-            Log.w("AudioPlayback", "Failed to configure speakerphone routing", e)
+            Log.w("AudioPlayback", "Failed to configure smart audio routing", e)
         }
     }
 
-    private fun resetSpeakerphoneRouting() {
+    private fun resetAudioRouting() {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 audioManager.clearCommunicationDevice()
@@ -158,27 +207,18 @@ class AudioPlaybackService(private val context: Context) {
                 audioManager.isSpeakerphoneOn = false
             }
             audioManager.mode = AudioManager.MODE_NORMAL
-            Log.d("AudioPlayback", "Reset speakerphone routing to normal")
+            Log.d("AudioPlayback", "Reset audio routing to MODE_NORMAL")
         } catch (e: Exception) {
-            Log.w("AudioPlayback", "Failed to reset speakerphone routing", e)
+            Log.w("AudioPlayback", "Failed to reset audio routing", e)
         }
     }
 
-    /**
-     * Enqueues incoming PCM chunk from Gemini Live API for playback.
-     */
     fun enqueueAudio(pcmChunk: ByteArray) {
         if (isPlaying.get()) {
             audioChannel.trySend(pcmChunk)
-        } else {
-            Log.w("AudioPlayback", "Dropped audio chunk (${pcmChunk.size} bytes): not playing")
         }
     }
 
-    /**
-     * CRITICAL BARGE-IN: Stops playback immediately, flushes native buffer,
-     * discards queued unplayed audio, and resets AudioTrack for the next turn.
-     */
     fun clearAndInterrupt() {
         while (audioChannel.tryReceive().isSuccess) {}
 
@@ -213,7 +253,8 @@ class AudioPlaybackService(private val context: Context) {
         }
 
         audioTrack = null
-        resetSpeakerphoneRouting()
+        resetAudioRouting()
+        abandonVoiceAudioFocus()
         _isSpeaking.value = false
         _amplitude.value = 0f
         Log.d("AudioPlayback", "Playback stopped")
@@ -232,4 +273,3 @@ class AudioPlaybackService(private val context: Context) {
         return sqrt(sum / sampleCount).toFloat()
     }
 }
-

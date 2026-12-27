@@ -60,23 +60,84 @@ class FlashcardTtsManager(
     }
 
     /**
-     * Speaks the target English text.
-     * Safely guards against active Gemini Live calls so speech does not corrupt low-latency audio stream.
+     * Speaks the target English text, optionally personalized to Kevin (male), Shafia (warm female),
+     * or Olive (lively female) using available en-US Android TTS voices + subtle pitch/rate calibration.
      */
-    fun speak(text: String, onBlockedByCall: () -> Unit = {}): Boolean {
+    fun speak(
+        text: String,
+        tutorId: String? = null,
+        onBlockedByCall: () -> Unit = {}
+    ): Boolean {
         if (getCurrentSessionState() != AudioSessionState.IDLE) {
             onBlockedByCall()
             return false
         }
 
-        if (!_isReady.value || textToSpeech == null) {
+        val tts = textToSpeech
+        if (!_isReady.value || tts == null) {
             return false
         }
 
+        applyTutorVoiceProfile(tts, tutorId)
         requestAudioFocus()
         val utteranceId = "flashcard_${System.currentTimeMillis()}"
-        val result = textToSpeech?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        val result = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
         return result == TextToSpeech.SUCCESS
+    }
+
+    private fun applyTutorVoiceProfile(tts: TextToSpeech, tutorId: String?) {
+        val wantMale = tutorId.equals("kevin", ignoreCase = true)
+        val wantWarmFemale = tutorId.equals("shafia", ignoreCase = true)
+        val wantBrightFemale = tutorId.equals("olive", ignoreCase = true)
+
+        try {
+            val usVoices = tts.voices
+                ?.filter { it.locale.language == "en" && it.locale.country.equals("US", ignoreCase = true) && !it.isNetworkConnectionRequired }
+                .orEmpty()
+
+            if (usVoices.isNotEmpty() && tutorId != null) {
+                // Google Android TTS en-US local voice IDs follow predictable patterns (e.g., iob/iom/tpd/sfg)
+                val preferred = when {
+                    wantMale -> usVoices.firstOrNull { v ->
+                        val n = v.name.lowercase()
+                        n.contains("male") || n.contains("-iom-") || n.contains("-tpd-") || n.contains("-iol-") || n.contains("en-us-x-iol")
+                    }
+                    wantWarmFemale -> usVoices.firstOrNull { v ->
+                        val n = v.name.lowercase()
+                        n.contains("female") || n.contains("-sfg-") || n.contains("-iob-") || n.contains("-tpc-")
+                    }
+                    wantBrightFemale -> usVoices.firstOrNull { v ->
+                        val n = v.name.lowercase()
+                        n.contains("-tpf-") || n.contains("-iog-") || n.contains("-sfg-") || n.contains("female")
+                    }
+                    else -> null
+                }
+                if (preferred != null) {
+                    tts.voice = preferred
+                }
+            }
+        } catch (_: Throwable) {
+            // Safe fallback to pitch/rate tuning if TTS engine restricts voice enumeration
+        }
+
+        when {
+            wantMale -> {
+                tts.setPitch(0.86f)
+                tts.setSpeechRate(0.96f)
+            }
+            wantWarmFemale -> {
+                tts.setPitch(1.04f)
+                tts.setSpeechRate(0.93f)
+            }
+            wantBrightFemale -> {
+                tts.setPitch(1.12f)
+                tts.setSpeechRate(1.00f)
+            }
+            else -> {
+                tts.setPitch(1.0f)
+                tts.setSpeechRate(0.96f)
+            }
+        }
     }
 
     fun stop() {

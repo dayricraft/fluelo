@@ -3,6 +3,8 @@ package com.aibuddy.audio
 import android.annotation.SuppressLint
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -11,12 +13,15 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
 /**
- * Captures microphone audio using 16kHz 16-bit mono PCM.
- * Uses VOICE_COMMUNICATION to enable hardware Acoustic Echo Cancellation (AEC).
+ * Low-latency microphone capture service (16kHz 16-bit mono PCM, 40ms frames).
+ * Uses VOICE_COMMUNICATION + hardware AcousticEchoCanceler & NoiseSuppressor for
+ * clean speech capture, low latency, and reliable echo suppression during barge-in.
  */
 class AudioCaptureService {
 
     private var audioRecord: AudioRecord? = null
+    private var echoCanceler: AcousticEchoCanceler? = null
+    private var noiseSuppressor: NoiseSuppressor? = null
     private val isRecording = AtomicBoolean(false)
     private var captureJob: Job? = null
 
@@ -54,10 +59,10 @@ class AudioCaptureService {
             return false
         }
 
-        val bufferSize = maxOf(minBufferSize * 2, AudioConfig.CHUNK_SIZE_BYTES * 2)
+        val bufferSize = maxOf(minBufferSize * 2, AudioConfig.CHUNK_SIZE_BYTES * 4)
 
         try {
-            audioRecord = AudioRecord(
+            val record = AudioRecord(
                 MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                 AudioConfig.INPUT_SAMPLE_RATE,
                 AudioConfig.INPUT_CHANNEL_CONFIG,
@@ -65,23 +70,26 @@ class AudioCaptureService {
                 bufferSize
             )
 
-            if (audioRecord?.state != AudioRecord.STATE_INITIALIZED) {
-                android.util.Log.e("AudioCapture", "AudioRecord failed to initialize, state: ${audioRecord?.state}")
-                audioRecord?.release()
-                audioRecord = null
+            if (record.state != AudioRecord.STATE_INITIALIZED) {
+                android.util.Log.e("AudioCapture", "AudioRecord failed to initialize, state: ${record.state}")
+                record.release()
                 return false
             }
 
-            audioRecord?.startRecording()
+            audioRecord = record
+            attachAudioEffects(record.audioSessionId)
+            record.startRecording()
             isRecording.set(true)
-            android.util.Log.d("AudioCapture", "AudioRecord initialized and recording started")
+            android.util.Log.d("AudioCapture", "AudioRecord started (40ms frames, hw AEC=${echoCanceler?.enabled}, NS=${noiseSuppressor?.enabled})")
 
             captureJob = scope.launch(Dispatchers.IO) {
                 val buffer = ByteArray(AudioConfig.CHUNK_SIZE_BYTES)
                 var isUserSpeaking = false
                 var silenceChunksCount = 0
-                val speechThreshold = 0.03f
-                val silenceChunksLimit = 7 // 700ms silence = end of turn
+                val speechThreshold = 0.028f
+                val bargeInThreshold = 0.11f
+                // 13 * 40ms = 520ms trailing silence -> snappy turn handoff without clipping mid-sentence pauses
+                val silenceChunksLimit = 13
 
                 while (isActive && isRecording.get()) {
                     val readBytes = audioRecord?.read(buffer, 0, buffer.size) ?: 0
@@ -91,36 +99,36 @@ class AudioCaptureService {
                         _amplitude.value = amp
 
                         if (!_isMuted.value) {
-                            val chunk = buffer.copyOf(readBytes)
-
-                            // Acoustic Echo Suppression:
-                            // When Buddy is speaking through the speaker, suppress mic streaming
-                            // unless amplitude exceeds intentional barge-in threshold (0.12f).
-                            // This stops phone speaker output from echoing into mic and triggering false barge-ins.
-                            val isSpeakerEcho = isBuddySpeaking.get() && amp < 0.12f
+                            val buddyActive = isBuddySpeaking.get()
+                            // Suppress ambient speaker bleed when tutor speaks unless user intentionally interrupts
+                            val isSpeakerEcho = buddyActive && amp < bargeInThreshold
 
                             if (!isSpeakerEcho) {
+                                val chunk = buffer.copyOf(readBytes)
                                 onAudioChunk(chunk)
 
-                                // Client-side VAD detection
-                                val effectiveThreshold = if (isBuddySpeaking.get()) 0.12f else speechThreshold
+                                val effectiveThreshold = if (buddyActive) bargeInThreshold else speechThreshold
                                 if (amp >= effectiveThreshold) {
                                     silenceChunksCount = 0
                                     if (!isUserSpeaking) {
                                         isUserSpeaking = true
                                         onSpeechStateChanged(true)
                                     }
-                                } else {
-                                    if (isUserSpeaking) {
-                                        silenceChunksCount++
-                                        if (silenceChunksCount >= silenceChunksLimit) {
-                                            isUserSpeaking = false
-                                            silenceChunksCount = 0
-                                            onSpeechStateChanged(false)
-                                        }
+                                } else if (isUserSpeaking) {
+                                    silenceChunksCount++
+                                    if (silenceChunksCount >= silenceChunksLimit) {
+                                        isUserSpeaking = false
+                                        silenceChunksCount = 0
+                                        onSpeechStateChanged(false)
                                     }
                                 }
+                            } else if (isUserSpeaking) {
+                                isUserSpeaking = false
+                                silenceChunksCount = 0
                             }
+                        } else if (isUserSpeaking) {
+                            isUserSpeaking = false
+                            silenceChunksCount = 0
                         }
                     } else if (readBytes < 0) {
                         android.util.Log.w("AudioCapture", "AudioRecord read error: $readBytes")
@@ -135,10 +143,31 @@ class AudioCaptureService {
         }
     }
 
+    private fun attachAudioEffects(sessionId: Int) {
+        try {
+            if (AcousticEchoCanceler.isAvailable()) {
+                echoCanceler = AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
+            }
+        } catch (_: Throwable) {}
+        try {
+            if (NoiseSuppressor.isAvailable()) {
+                noiseSuppressor = NoiseSuppressor.create(sessionId)?.apply { enabled = true }
+            }
+        } catch (_: Throwable) {}
+    }
+
     fun stopCapture() {
         isRecording.set(false)
         captureJob?.cancel()
         captureJob = null
+        try {
+            echoCanceler?.release()
+        } catch (_: Exception) {}
+        echoCanceler = null
+        try {
+            noiseSuppressor?.release()
+        } catch (_: Exception) {}
+        noiseSuppressor = null
         try {
             if (audioRecord?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                 audioRecord?.stop()

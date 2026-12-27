@@ -9,6 +9,6 @@ object AudioConfig {
     const val OUTPUT_CHANNEL_CONFIG = AudioFormat.CHANNEL_OUT_MONO
     const val AUDIO_FORMAT = AudioFormat.ENCODING_PCM_16BIT
 
-    // 100ms chunk for 16kHz 16-bit mono: 16000 * 2 bytes * 0.1s = 3200 bytes
-    const val CHUNK_SIZE_BYTES = 3200
+    // 40ms low-latency frame for 16kHz 16-bit mono: 16000 * 2 bytes * 0.04s = 1280 bytes
+    const val CHUNK_SIZE_BYTES = 1280
 }

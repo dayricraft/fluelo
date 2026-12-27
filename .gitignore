@@ -4,13 +4,22 @@
 !.env.example
 *.jks
 *.keystore
+keystore.properties
 local.properties
+*.apk
+*.aab
+*.log
 **/build/
 .gradle/
 .idea/
 *.iml
-*.apk
-*.aab
-*.log
 **/captures/
 **/user-data/
+
+# Internal planning docs, agent configs, and UI reference screenshots (kept locally only)
+docs/
+references/
+.agents/
+AGENTS.md
+README_START_HERE.md
+FLUELO_CROSS_PLATFORM_AUDIT.md

@@ -1,12 +1,8 @@
 package com.aibuddy.ui.flashcard
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -20,21 +16,28 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.aibuddy.audio.UiSoundEffects
 import com.aibuddy.data.preferences.UserPreferences
+import com.aibuddy.ui.components.tactileClickable
 import com.aibuddy.ui.flashcard.components.VocabularyCardView
 import com.aibuddy.ui.flashcard.components.getFlashcardColor
-import com.aibuddy.ui.theme.NeonLime
-import com.aibuddy.ui.theme.SoftPink
+import com.aibuddy.ui.theme.FlueloChromaticBorderBrush
+import com.aibuddy.ui.theme.FlueloChromaticBrush
+import com.aibuddy.ui.theme.FlueloChromaticSurfaceWash
 import com.aibuddy.ui.theme.SoftPurple
+import com.aibuddy.ui.theme.accentPurpleInk
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -45,6 +48,7 @@ fun FlashcardScreen(
     userPreferences: UserPreferences? = null,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val uiState by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -57,7 +61,6 @@ fun FlashcardScreen(
         }
     }
 
-    // Toss and Swipe Animation State
     val offsetX = remember { Animatable(0f) }
     val offsetY = remember { Animatable(0f) }
     var isSwipingOut by remember { mutableStateOf(false) }
@@ -67,12 +70,13 @@ fun FlashcardScreen(
         if (userPreferences?.hapticFeedbackEnabled != false) {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
+        UiSoundEffects.playSwipe(context)
         isSwipingOut = true
         coroutineScope.launch {
             val targetX = if (direction < 0) -1400f else 1400f
             offsetX.animateTo(
                 targetValue = targetX,
-                animationSpec = tween(durationMillis = 260, easing = FastOutLinearInEasing)
+                animationSpec = tween(durationMillis = 250, easing = FastOutLinearInEasing)
             )
             onComplete()
             offsetX.snapTo(0f)
@@ -83,98 +87,123 @@ fun FlashcardScreen(
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = Color.Transparent,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        SoftPurple.copy(alpha = 0.09f),
+                        MaterialTheme.colorScheme.background,
+                        MaterialTheme.colorScheme.background
+                    )
+                )
+            ),
         topBar = {
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                IconButton(
+                    onClick = {
+                        UiSoundEffects.playTap(context)
+                        onBack()
+                    },
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
                 ) {
-                    IconButton(
-                        onClick = onBack,
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = "Kembali",
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                // Modern Chromatic Mode Switcher (Jelajahi / Ulas)
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .border(1.dp, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.16f), RoundedCornerShape(22.dp))
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val isExplore = uiState.activeMode == "EXPLORE"
+                    Box(
                         modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clip(RoundedCornerShape(18.dp))
+                            .then(
+                                if (isExplore) Modifier.background(FlueloChromaticBrush)
+                                else Modifier.background(Color.Transparent)
+                            )
+                            .tactileClickable(role = Role.Tab) {
+                                UiSoundEffects.playTap(context)
+                                viewModel.onSelectMode("EXPLORE")
+                            }
+                            .padding(horizontal = 16.dp, vertical = 7.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = "Kembali ke Beranda",
-                            tint = MaterialTheme.colorScheme.onSurface
+                        Text(
+                            text = "Jelajahi",
+                            color = if (isExplore) Color(0xFF09090B) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
                         )
                     }
 
-                    // Mode Switcher Pills (Explore vs Review)
-                    Row(
+                    Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .padding(3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (uiState.activeMode == "EXPLORE") NeonLime else Color.Transparent,
-                            modifier = Modifier.clickable { viewModel.onSelectMode("EXPLORE") }
-                        ) {
-                            Text(
-                                text = "Jelajahi",
-                                color = if (uiState.activeMode == "EXPLORE") Color.Black else MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .then(
+                                if (!isExplore) Modifier.background(FlueloChromaticBrush)
+                                else Modifier.background(Color.Transparent)
                             )
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (uiState.activeMode == "REVIEW") SoftPurple else Color.Transparent,
-                            modifier = Modifier.clickable { viewModel.onSelectMode("REVIEW") }
-                        ) {
-                            Text(
-                                text = "Ulas",
-                                color = if (uiState.activeMode == "REVIEW") Color.Black else MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                            )
-                        }
-                    }
-
-                    // Bookmark filter quick shortcut
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .clickable {
-                                if (uiState.activeMode != "REVIEW") {
-                                    viewModel.onSelectMode("REVIEW")
-                                }
-                                val newFilter = if (uiState.reviewFilter == "BOOKMARKED") "ALL_SEEN" else "BOOKMARKED"
-                                viewModel.onSelectReviewFilter(newFilter)
+                            .tactileClickable(role = Role.Tab) {
+                                UiSoundEffects.playTap(context)
+                                viewModel.onSelectMode("REVIEW")
                             }
+                            .padding(horizontal = 16.dp, vertical = 7.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (uiState.reviewFilter == "BOOKMARKED" && uiState.activeMode == "REVIEW") {
-                                    Icons.Outlined.Bookmark
-                                } else {
-                                    Icons.Outlined.BookmarkBorder
-                                },
-                                contentDescription = "Filter kata bertanda",
-                                tint = if (uiState.bookmarkedCount > 0) SoftPink else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+                        Text(
+                            text = "Ulas",
+                            color = if (!isExplore) Color(0xFF09090B) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
+                }
+
+                // Bookmark filter quick shortcut
+                val isBookmarkActive = uiState.reviewFilter == "BOOKMARKED" && uiState.activeMode == "REVIEW"
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .then(
+                            if (isBookmarkActive) Modifier.background(FlueloChromaticBrush)
+                            else Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
+                        )
+                        .tactileClickable(role = Role.Button) {
+                            UiSoundEffects.playTap(context)
+                            if (uiState.activeMode != "REVIEW") {
+                                viewModel.onSelectMode("REVIEW")
+                            }
+                            val newFilter = if (uiState.reviewFilter == "BOOKMARKED") "ALL_SEEN" else "BOOKMARKED"
+                            viewModel.onSelectReviewFilter(newFilter)
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isBookmarkActive) Icons.Outlined.Bookmark else Icons.Outlined.BookmarkBorder,
+                        contentDescription = "Kata bertanda",
+                        tint = if (isBookmarkActive) Color(0xFF09090B) else if (uiState.bookmarkedCount > 0) accentPurpleInk() else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
         }
@@ -183,6 +212,7 @@ fun FlashcardScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
         ) {
             if (uiState.isLoading) {
@@ -192,12 +222,12 @@ fun FlashcardScreen(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     CircularProgressIndicator(
-                        color = SoftPink,
-                        modifier = Modifier.size(44.dp)
+                        color = SoftPurple,
+                        modifier = Modifier.size(40.dp)
                     )
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
                     Text(
-                        text = "Menyiapkan 3.000 kartu kosakata...",
+                        text = "Menyiapkan kartu kosakata...",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 14.sp
                     )
@@ -207,8 +237,8 @@ fun FlashcardScreen(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Header Status Context Bar
-                    Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    // Header Progress Bar
+                    Column(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -216,27 +246,28 @@ fun FlashcardScreen(
                         ) {
                             Text(
                                 text = if (uiState.activeMode == "EXPLORE") {
-                                    "Dilihat ${uiState.seenCount} / ${uiState.totalCount}"
+                                    "Dilihat ${uiState.seenCount}"
+                                } else if (uiState.reviewFilter == "BOOKMARKED") {
+                                    "Tersimpan (${uiState.reviewCards.size})"
                                 } else {
-                                    if (uiState.reviewFilter == "BOOKMARKED") {
-                                        "Kata Bertanda (${uiState.reviewCards.size})"
-                                    } else {
-                                        "Ulasan (${uiState.reviewCards.size} kata)"
-                                    }
+                                    "Ulasan (${uiState.reviewCards.size})"
                                 },
                                 color = MaterialTheme.colorScheme.onSurface,
                                 fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.Bold
                             )
 
                             if (uiState.activeMode == "REVIEW") {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(
                                         text = "Semua",
-                                        color = if (uiState.reviewFilter == "ALL_SEEN") SoftPurple else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = if (uiState.reviewFilter == "ALL_SEEN") accentPurpleInk() else MaterialTheme.colorScheme.onSurfaceVariant,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.clickable { viewModel.onSelectReviewFilter("ALL_SEEN") }
+                                        modifier = Modifier.tactileClickable {
+                                            UiSoundEffects.playTap(context)
+                                            viewModel.onSelectReviewFilter("ALL_SEEN")
+                                        }
                                     )
                                     Text(
                                         text = "•",
@@ -245,36 +276,51 @@ fun FlashcardScreen(
                                     )
                                     Text(
                                         text = "Bertanda (${uiState.bookmarkedCount})",
-                                        color = if (uiState.reviewFilter == "BOOKMARKED") SoftPink else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = if (uiState.reviewFilter == "BOOKMARKED") accentPurpleInk() else MaterialTheme.colorScheme.onSurfaceVariant,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.clickable { viewModel.onSelectReviewFilter("BOOKMARKED") }
+                                        modifier = Modifier.tactileClickable {
+                                            UiSoundEffects.playTap(context)
+                                            viewModel.onSelectReviewFilter("BOOKMARKED")
+                                        }
                                     )
                                 }
+                            } else {
+                                Text(
+                                    text = "${uiState.bookmarkedCount} tersimpan",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
                             }
                         }
 
                         Spacer(modifier = Modifier.height(8.dp))
 
-                        // Progress Bar
                         val progressRatio = if (uiState.totalCount > 0) {
-                            uiState.seenCount.toFloat() / uiState.totalCount.toFloat()
+                            (uiState.seenCount.toFloat() / uiState.totalCount.toFloat()).coerceIn(0.02f, 1f)
                         } else 0f
 
-                        LinearProgressIndicator(
-                            progress = { progressRatio.coerceIn(0f, 1f) },
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp)),
-                            color = if (uiState.activeMode == "EXPLORE") NeonLime else SoftPurple,
-                            trackColor = MaterialTheme.colorScheme.surfaceVariant
-                        )
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(progressRatio)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(FlueloChromaticBrush)
+                            )
+                        }
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
 
-                    // Central Card Display with Stack Effect & Throw Animation
+                    // Central Card Stack
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -284,64 +330,74 @@ fun FlashcardScreen(
                         val activeCard = uiState.currentCard
 
                         if (uiState.activeMode == "EXPLORE" && uiState.isFirstPassCompleted && activeCard == null) {
-                            // Completed state
+                            LaunchedEffect(Unit) { UiSoundEffects.playComplete(context) }
                             FirstPassCompletedCard(
-                                onSwitchToReview = { viewModel.onSelectMode("REVIEW") }
+                                onSwitchToReview = {
+                                    UiSoundEffects.playTap(context)
+                                    viewModel.onSelectMode("REVIEW")
+                                }
                             )
                         } else if (activeCard != null) {
                             val dragDistance = abs(offsetX.value)
                             val dragProgress = (dragDistance / 800f).coerceIn(0f, 1f)
 
-                            // Stack Layer 3 (Deepest card in deck)
+                            // Subtle Deck Stack Layer 3
                             val layer3Color = getFlashcardColor(activeCard.entry.id + 2)
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 400.dp, max = 500.dp)
+                                    .heightIn(min = 400.dp, max = 490.dp)
                                     .graphicsLayer {
-                                        translationY = -22.dp.toPx()
-                                        scaleX = 0.88f + (dragProgress * 0.04f)
-                                        scaleY = 0.88f + (dragProgress * 0.04f)
-                                        rotationZ = -3.5f
+                                        translationY = -20.dp.toPx()
+                                        scaleX = 0.89f + (dragProgress * 0.04f)
+                                        scaleY = 0.89f + (dragProgress * 0.04f)
+                                        rotationZ = -2.6f
                                     }
                                     .clip(RoundedCornerShape(28.dp))
-                                    .background(layer3Color.copy(alpha = 0.45f))
+                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.65f))
+                                    .border(1.dp, layer3Color.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                             )
 
-                            // Stack Layer 2 (Next card in deck waiting underneath)
+                            // Subtle Deck Stack Layer 2
                             val layer2Color = getFlashcardColor(activeCard.entry.id + 1)
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 400.dp, max = 500.dp)
+                                    .heightIn(min = 400.dp, max = 490.dp)
                                     .graphicsLayer {
-                                        translationY = (-11.dp.toPx()) * (1f - dragProgress)
-                                        scaleX = 0.94f + (dragProgress * 0.06f)
-                                        scaleY = 0.94f + (dragProgress * 0.06f)
-                                        rotationZ = 1.8f * (1f - dragProgress)
+                                        translationY = (-10.dp.toPx()) * (1f - dragProgress)
+                                        scaleX = 0.945f + (dragProgress * 0.055f)
+                                        scaleY = 0.945f + (dragProgress * 0.055f)
+                                        rotationZ = 1.4f * (1f - dragProgress)
                                     }
                                     .clip(RoundedCornerShape(28.dp))
-                                    .background(layer2Color.copy(alpha = 0.75f))
-                                    .border(
-                                        width = 1.dp,
-                                        color = Color.White.copy(alpha = 0.15f),
-                                        shape = RoundedCornerShape(28.dp)
-                                    )
+                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f))
+                                    .border(1.dp, layer2Color.copy(alpha = 0.32f), RoundedCornerShape(28.dp))
                             )
 
-                            // Active Top Card (Swipeable with Throw/Toss physics)
-                            val rotationZ = (offsetX.value / 42f).coerceIn(-28f, 28f)
-                            val cardAlpha = (1f - (dragDistance / 1600f)).coerceIn(0.2f, 1f)
+                            // Active Top Card
+                            val rotationZ = (offsetX.value / 42f).coerceIn(-26f, 26f)
+                            val cardAlpha = (1f - (dragDistance / 1600f)).coerceIn(0.25f, 1f)
 
                             VocabularyCardView(
                                 item = activeCard,
                                 isFlipped = uiState.isFlipped,
                                 isSpeaking = uiState.isSpeaking,
-                                onFlip = { viewModel.onFlipCard() },
+                                onFlip = {
+                                    UiSoundEffects.playFlip(context)
+                                    viewModel.onFlipCard()
+                                },
                                 onSpeak = { viewModel.onSpeakHeadword() },
-                                onToggleBookmark = { viewModel.onToggleBookmark() },
-                                reducedMotion = userPreferences?.reducedMotion ?: false,
-                                hapticFeedbackEnabled = userPreferences?.hapticFeedbackEnabled ?: true,
+                                onToggleBookmark = {
+                                    if (!activeCard.progress.isBookmarked) {
+                                        UiSoundEffects.playBookmark(context)
+                                    } else {
+                                        UiSoundEffects.playTap(context)
+                                    }
+                                    viewModel.onToggleBookmark()
+                                },
+                                reducedMotion = false,
+                                hapticFeedbackEnabled = true,
                                 modifier = Modifier
                                     .graphicsLayer {
                                         translationX = offsetX.value
@@ -365,13 +421,10 @@ fun FlashcardScreen(
                                                 if (isSwipingOut) return@detectDragGestures
                                                 val swipeThreshold = 220f
                                                 if (offsetX.value < -swipeThreshold) {
-                                                    // Swipe left -> NEXT (Thrown off-screen to left)
                                                     performSwipe(-1) { viewModel.onNextCard() }
                                                 } else if (offsetX.value > swipeThreshold) {
-                                                    // Swipe right -> PREVIOUS (Thrown off-screen to right)
                                                     performSwipe(1) { viewModel.onPreviousCard() }
                                                 } else {
-                                                    // Snap back with spring
                                                     coroutineScope.launch {
                                                         launch {
                                                             offsetX.animateTo(
@@ -401,72 +454,74 @@ fun FlashcardScreen(
                                     }
                             )
                         } else {
-                            // Empty Review State
                             EmptyReviewState(
                                 isBookmarkedFilter = uiState.reviewFilter == "BOOKMARKED",
-                                onSwitchToExplore = { viewModel.onSelectMode("EXPLORE") }
+                                onSwitchToExplore = {
+                                    UiSoundEffects.playTap(context)
+                                    viewModel.onSelectMode("EXPLORE")
+                                }
                             )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
 
-                    // Bottom Navigation Bar
+                    // Bottom Controls
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 24.dp),
+                            .padding(bottom = 18.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Previous Card Button
-                        IconButton(
-                            onClick = {
-                                performSwipe(1) { viewModel.onPreviousCard() }
-                            },
+                        Box(
                             modifier = Modifier
                                 .size(52.dp)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .background(MaterialTheme.colorScheme.surface)
+                                .border(1.dp, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.2f), CircleShape)
+                                .tactileClickable(role = Role.Button) {
+                                    performSwipe(1) { viewModel.onPreviousCard() }
+                                },
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                                contentDescription = "Kata sebelumnya (Geser kanan)",
+                                contentDescription = "Kata sebelumnya",
                                 tint = MaterialTheme.colorScheme.onSurface
                             )
                         }
 
-                        // Index or Navigation Guide
                         if (uiState.activeMode == "REVIEW" && uiState.reviewCards.isNotEmpty()) {
                             Text(
                                 text = "${uiState.reviewIndex + 1} / ${uiState.reviewCards.size}",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.SemiBold
                             )
                         } else {
                             Text(
-                                text = "Geser untuk melempar kartu",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                text = "Geser untuk lanjut",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium
                             )
                         }
 
-                        // Next Card Button
-                        IconButton(
-                            onClick = {
-                                performSwipe(-1) { viewModel.onNextCard() }
-                            },
+                        Box(
                             modifier = Modifier
                                 .size(52.dp)
                                 .clip(CircleShape)
-                                .background(NeonLime)
+                                .background(FlueloChromaticBrush)
+                                .tactileClickable(role = Role.Button) {
+                                    performSwipe(-1) { viewModel.onNextCard() }
+                                },
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
-                                contentDescription = "Kata berikutnya (Geser kiri)",
-                                tint = Color.Black
+                                contentDescription = "Kata berikutnya",
+                                tint = Color(0xFF09090B)
                             )
                         }
                     }
@@ -480,22 +535,34 @@ fun FlashcardScreen(
 private fun FirstPassCompletedCard(
     onSwitchToReview: () -> Unit
 ) {
-    Card(
-        shape = RoundedCornerShape(28.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-        modifier = Modifier.fillMaxWidth().padding(16.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(28.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .background(FlueloChromaticSurfaceWash)
+            .border(1.dp, FlueloChromaticBorderBrush, RoundedCornerShape(28.dp))
+            .padding(28.dp)
     ) {
         Column(
-            modifier = Modifier.padding(28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Icon(
-                imageVector = Icons.Outlined.CheckCircle,
-                contentDescription = null,
-                tint = NeonLime,
-                modifier = Modifier.size(56.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(FlueloChromaticBrush),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.CheckCircle,
+                    contentDescription = null,
+                    tint = Color(0xFF09090B),
+                    modifier = Modifier.size(30.dp)
+                )
+            }
 
             Spacer(modifier = Modifier.height(16.dp))
 
@@ -503,30 +570,33 @@ private fun FirstPassCompletedCard(
                 text = "Luar Biasa!",
                 color = MaterialTheme.colorScheme.onSurface,
                 fontSize = 24.sp,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.ExtraBold
             )
 
             Spacer(modifier = Modifier.height(8.dp))
 
             Text(
-                text = "Kamu telah menyelesaikan putaran pertama untuk 3.000 kata! Kata-kata yang terlewat akan ditawarkan kembali di mode Ulas.",
+                text = "Semua kartu kosakata sudah kamu jelajahi. Lanjutkan mengulang di mode Ulas.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 14.sp,
                 textAlign = TextAlign.Center,
                 lineHeight = 20.sp
             )
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(22.dp))
 
-            Button(
-                onClick = onSwitchToReview,
-                colors = ButtonDefaults.buttonColors(containerColor = SoftPurple),
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(FlueloChromaticBrush)
+                    .tactileClickable(role = Role.Button, onClick = onSwitchToReview),
+                contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = "Mulai Mode Ulas",
-                    color = Color.Black,
+                    color = Color(0xFF09090B),
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -539,29 +609,32 @@ private fun EmptyReviewState(
     isBookmarkedFilter: Boolean,
     onSwitchToExplore: () -> Unit
 ) {
-    Card(
-        shape = RoundedCornerShape(28.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-        modifier = Modifier.fillMaxWidth().padding(16.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(28.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.16f), RoundedCornerShape(28.dp))
+            .padding(28.dp)
     ) {
         Column(
-            modifier = Modifier.padding(28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.fillMaxWidth()
         ) {
             Icon(
                 imageVector = if (isBookmarkedFilter) Icons.Outlined.BookmarkBorder else Icons.Outlined.Layers,
                 contentDescription = null,
-                tint = SoftPurple,
-                modifier = Modifier.size(52.dp)
+                tint = accentPurpleInk(),
+                modifier = Modifier.size(48.dp)
             )
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             Text(
                 text = if (isBookmarkedFilter) "Belum Ada Kata Bertanda" else "Belum Ada Kata untuk Diulas",
                 color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 20.sp,
+                fontSize = 19.sp,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center
             )
@@ -570,26 +643,28 @@ private fun EmptyReviewState(
 
             Text(
                 text = if (isBookmarkedFilter) {
-                    "Tandai kartu kosakata saat belajar dengan menekan ikon markah agar tersimpan di sini."
+                    "Tekan ikon markah pada kartu kosakata untuk menyimpannya di sini."
                 } else {
-                    "Buka dan balik kartu kosakata di mode Jelajahi terlebih dahulu untuk mengulangnya di sini."
+                    "Buka beberapa kartu di mode Jelajahi dulu untuk mulai mengulas."
                 },
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 14.sp,
+                fontSize = 13.sp,
                 textAlign = TextAlign.Center,
-                lineHeight = 20.sp
+                lineHeight = 19.sp
             )
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            Button(
-                onClick = onSwitchToExplore,
-                colors = ButtonDefaults.buttonColors(containerColor = NeonLime),
-                shape = RoundedCornerShape(16.dp)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(FlueloChromaticBrush)
+                    .tactileClickable(role = Role.Button, onClick = onSwitchToExplore)
+                    .padding(horizontal = 24.dp, vertical = 13.dp)
             ) {
                 Text(
-                    text = "Jelajahi Kosakata Baru",
-                    color = Color.Black,
+                    text = "Jelajahi Kosakata",
+                    color = Color(0xFF09090B),
                     fontWeight = FontWeight.Bold
                 )
             }

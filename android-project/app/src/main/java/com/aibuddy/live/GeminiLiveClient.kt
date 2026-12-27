@@ -7,12 +7,23 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.*
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
+/**
+ * Hardened Gemini Live WebSocket client with:
+ * - Monotonic connection-generation guards so stale socket callbacks never collide with active calls
+ * - explicitNulls = false JSON encoding (strict BidiGenerateContent schema compliance)
+ * - Low-latency server VAD (silenceDurationMs = 450) + sliding-window context compression
+ * - Proactive GoAway handling + exponential-backoff sessionResumption reconnect
+ * - Send-queue backpressure guard so temporary 4G/5G stalls never pile up delayed audio
+ */
+@OptIn(ExperimentalSerializationApi::class)
 class GeminiLiveClient(
     private val scope: CoroutineScope,
     private val onAudioReceived: (ByteArray) -> Unit,
@@ -20,33 +31,41 @@ class GeminiLiveClient(
 ) {
     companion object {
         private const val TAG = "GeminiLive"
+        private const val MAX_RECONNECT_ATTEMPTS = 5
+        private const val MAX_WS_QUEUE_BYTES = 262_144L // 256 KB audio backpressure cap
     }
 
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
         encodeDefaults = true
+        explicitNulls = false
     }
 
     private val client = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .pingInterval(30, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
+    @Volatile
     private var webSocket: WebSocket? = null
+    private val activeGeneration = AtomicLong(0L)
     private val isConnected = AtomicBoolean(false)
     private val isConnectingOrConnected = AtomicBoolean(false)
     private val isReadyForAudio = AtomicBoolean(false)
     private val isManualDisconnect = AtomicBoolean(false)
+    private val pendingGoAwayReconnect = AtomicBoolean(false)
 
     private var resumptionHandle: String? = null
     private var reconnectAttempts = 0
-    private val MAX_RECONNECT_ATTEMPTS = 5
     private var reconnectJob: Job? = null
     private var currentApiKey: String = ""
     private var currentVoiceName: String = "Puck"
+    private var currentSystemInstruction: String = com.aibuddy.data.prompt.BuddyPrompts.MASTER_LIVE_SYSTEM_INSTRUCTION
+    private var currentGreetingPrompt: String? = null
 
     private val _sessionState = MutableStateFlow(AudioSessionState.IDLE)
     val sessionState: StateFlow<AudioSessionState> = _sessionState.asStateFlow()
@@ -64,69 +83,107 @@ class GeminiLiveClient(
     private var lastUserTurnEndTimestamp = 0L
     private var isAwaitingFirstAudio = false
 
-    // Sequential message queue to guarantee FIFO order across frames
+    // Sequential FIFO message pipeline bound to the active generation
     private var messageProcessingJob: Job? = null
     private var incomingMessageChannel = Channel<String>(Channel.UNLIMITED)
 
-    // Turn tracking for coherent sentence-level transcript grouping
     private var isBuddyTurnActive = false
     private var isUserTurnActive = false
 
     fun isReady(): Boolean = isConnected.get() && isReadyForAudio.get()
 
-    fun connect(apiKey: String, voiceName: String = "Puck") {
-        currentApiKey = apiKey
+    fun connect(
+        apiKey: String,
+        voiceName: String = "Puck",
+        systemInstruction: String = com.aibuddy.data.prompt.BuddyPrompts.MASTER_LIVE_SYSTEM_INSTRUCTION,
+        initialGreetingPrompt: String? = null
+    ) {
+        // Cancel any lingering reconnect or previous socket cleanly before opening a new session
+        reconnectJob?.cancel()
+        reconnectJob = null
+        closeSocketQuietly()
+
+        currentApiKey = apiKey.trim()
         currentVoiceName = voiceName
+        currentSystemInstruction = systemInstruction
+        currentGreetingPrompt = initialGreetingPrompt
+        resumptionHandle = null
+        pendingGoAwayReconnect.set(false)
         isManualDisconnect.set(false)
         reconnectAttempts = 0
-        connectInternal(apiKey, voiceName, isReconnect = false)
+        isConnected.set(false)
+        isConnectingOrConnected.set(false)
+        isReadyForAudio.set(false)
+
+        connectInternal(currentApiKey, voiceName, isReconnect = false)
+    }
+
+    private fun closeSocketQuietly() {
+        val old = webSocket
+        webSocket = null
+        if (old != null) {
+            try {
+                old.close(1000, "Replacing socket")
+            } catch (_: Throwable) {
+                try {
+                    old.cancel()
+                } catch (_: Throwable) {}
+            }
+        }
     }
 
     private fun connectInternal(apiKey: String, voiceName: String, isReconnect: Boolean) {
         if (apiKey.isBlank()) {
             _sessionState.value = AudioSessionState.ERROR
-            _errorMessage.value = "Gemini API Key is empty. Configure GEMINI_API_KEY in local.properties."
+            _errorMessage.value = "Gemini API Key belum diatur. Tambahkan kunci Anda di Pengaturan."
             Log.e(TAG, "API Key is empty!")
             return
         }
 
         if (!isConnectingOrConnected.compareAndSet(false, true)) {
-            Log.w(TAG, "connect() ignored: already connecting or connected")
+            Log.w(TAG, "connectInternal() ignored: already connecting or connected")
             return
         }
 
+        val myGen = activeGeneration.incrementAndGet()
         _sessionState.value = if (isReconnect) AudioSessionState.RECONNECTING else AudioSessionState.CONNECTING
         if (!isReconnect) {
             _errorMessage.value = null
+            _transcripts.value = emptyList()
         }
         isReadyForAudio.set(false)
+        pendingGoAwayReconnect.set(false)
         connectionStartTime = System.currentTimeMillis()
 
-        // Initialize single FIFO reader for strictly ordered message handling
+        // Initialize fresh FIFO reader for this generation
         messageProcessingJob?.cancel()
         incomingMessageChannel = Channel(Channel.UNLIMITED)
+        val genChannel = incomingMessageChannel
         isBuddyTurnActive = false
         isUserTurnActive = false
 
         messageProcessingJob = scope.launch(Dispatchers.Default) {
-            for (text in incomingMessageChannel) {
-                if (!isActive) break
-                handleServerMessage(text, isReconnect)
+            for (text in genChannel) {
+                if (!isActive || myGen != activeGeneration.get()) break
+                handleServerMessage(text, isReconnect, myGen)
             }
         }
 
         val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
-        Log.d(TAG, "Connecting to Gemini Live WebSocket endpoint (isReconnect=$isReconnect)...")
+        Log.d(TAG, "Opening WebSocket gen=$myGen (voice=$voiceName, isReconnect=$isReconnect)")
         val request = Request.Builder().url(url).build()
 
-        webSocket = client.newWebSocket(request, object : WebSocketListener() {
+        val wsRef = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
+                if (myGen != activeGeneration.get()) {
+                    ws.close(1000, "Stale generation")
+                    return
+                }
                 isConnected.set(true)
                 val connectDuration = System.currentTimeMillis() - connectionStartTime
                 _metrics.value = _metrics.value.copy(connectionLatencyMs = connectDuration)
-                Log.d(TAG, "WebSocket opened in ${connectDuration}ms. Sending setup frame...")
+                Log.d(TAG, "WebSocket gen=$myGen opened in ${connectDuration}ms (voice=$voiceName)")
 
-                // Send setup frame with session resumption handle if available
                 val setupMessage = LiveClientSetup(
                     setup = LiveSetupConfig(
                         model = "models/gemini-3.8-live",
@@ -140,83 +197,116 @@ class GeminiLiveClient(
                         ),
                         inputAudioTranscription = LiveAudioTranscriptionConfig(),
                         outputAudioTranscription = LiveAudioTranscriptionConfig(),
+                        realtimeInputConfig = LiveRealtimeInputConfig(
+                            automaticActivityDetection = LiveAutomaticActivityDetection(
+                                startOfSpeechSensitivity = "START_SENSITIVITY_HIGH",
+                                prefixPaddingMs = 120,
+                                endOfSpeechSensitivity = "END_SENSITIVITY_HIGH",
+                                silenceDurationMs = 450
+                            )
+                        ),
+                        contextWindowCompression = LiveContextWindowCompressionConfig(
+                            slidingWindow = LiveSlidingWindow()
+                        ),
                         sessionResumption = resumptionHandle?.let {
-                            Log.d(TAG, "Resuming session with token: $it")
+                            Log.d(TAG, "Resuming session with token")
                             LiveSessionResumptionConfig(handle = it)
                         } ?: LiveSessionResumptionConfig(),
                         systemInstruction = LiveContent(
-                            parts = listOf(
-                                LiveTextPart(
-                                    text = com.aibuddy.data.prompt.BuddyPrompts.MASTER_LIVE_SYSTEM_INSTRUCTION
-                                )
-                            )
+                            parts = listOf(LiveTextPart(text = currentSystemInstruction))
                         )
                     )
                 )
 
                 val setupJson = json.encodeToString(setupMessage)
                 ws.send(setupJson)
-                Log.d(TAG, "Setup frame sent, awaiting setupComplete...")
+                Log.d(TAG, "Setup frame sent (gen=$myGen), awaiting setupComplete...")
             }
 
             override fun onMessage(ws: WebSocket, text: String) {
-                incomingMessageChannel.trySend(text)
+                if (myGen != activeGeneration.get()) return
+                genChannel.trySend(text)
             }
 
             override fun onMessage(ws: WebSocket, bytes: okio.ByteString) {
-                incomingMessageChannel.trySend(bytes.utf8())
+                if (myGen != activeGeneration.get()) return
+                genChannel.trySend(bytes.utf8())
             }
 
             override fun onClosing(ws: WebSocket, code: Int, reason: String) {
-                Log.d(TAG, "WebSocket closing: code=$code, reason=$reason")
+                if (myGen != activeGeneration.get()) return
+                Log.d(TAG, "WebSocket gen=$myGen closing: code=$code, reason=$reason")
                 isConnected.set(false)
                 isConnectingOrConnected.set(false)
                 isReadyForAudio.set(false)
+                ws.close(1000, null)
                 if (code != 1000 && !isManualDisconnect.get()) {
-                    triggerAutoReconnect("Kode $code: $reason")
-                } else {
+                    triggerAutoReconnect("Kode $code: $reason", myGen)
+                } else if (!pendingGoAwayReconnect.get()) {
                     _sessionState.value = AudioSessionState.IDLE
                 }
             }
 
-            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                Log.e(TAG, "WebSocket failure: ${t.message}", t)
+            override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                if (myGen != activeGeneration.get()) return
+                Log.d(TAG, "WebSocket gen=$myGen closed: code=$code, reason=$reason")
                 isConnected.set(false)
                 isConnectingOrConnected.set(false)
                 isReadyForAudio.set(false)
+                if (code != 1000 && !isManualDisconnect.get()) {
+                    triggerAutoReconnect("Koneksi ditutup ($code)", myGen)
+                }
+            }
+
+            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                if (myGen != activeGeneration.get()) return
+                Log.e(TAG, "WebSocket gen=$myGen failure: ${t.message}", t)
+                isConnected.set(false)
+                isConnectingOrConnected.set(false)
+                isReadyForAudio.set(false)
+                val statusCode = response?.code
+                if (statusCode == 400 || statusCode == 401 || statusCode == 403 || statusCode == 429) {
+                    _sessionState.value = AudioSessionState.ERROR
+                    _errorMessage.value = com.aibuddy.data.security.GeminiErrorFormatter.formatHttpError(
+                        code = statusCode,
+                        fallbackDetail = t.localizedMessage ?: "Gangguan autentikasi"
+                    )
+                    return
+                }
                 val httpDetail = response?.let { " (HTTP ${it.code}: ${it.message})" } ?: ""
                 val errReason = "${t.localizedMessage ?: "Gangguan koneksi"}$httpDetail"
                 if (!isManualDisconnect.get()) {
-                    triggerAutoReconnect(errReason)
+                    triggerAutoReconnect(errReason, myGen)
                 } else {
                     _sessionState.value = AudioSessionState.ERROR
                     _errorMessage.value = "WebSocket error: $errReason"
                 }
             }
         })
+        webSocket = wsRef
     }
 
-    private fun triggerAutoReconnect(reason: String) {
-        if (isManualDisconnect.get()) return
+    private fun triggerAutoReconnect(reason: String, originGen: Long) {
+        if (isManualDisconnect.get() || originGen != activeGeneration.get()) return
         if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
             _sessionState.value = AudioSessionState.ERROR
-            _errorMessage.value = "Koneksi terputus ($reason). Silakan ketuk tombol panggilan untuk menghubungkan ulang."
-            Log.e(TAG, "Max reconnect attempts reached ($MAX_RECONNECT_ATTEMPTS). Stopping retry.")
+            _errorMessage.value = "Koneksi terputus ($reason). Ketuk tombol telepon untuk menyambung ulang."
+            Log.e(TAG, "Max reconnect attempts reached ($MAX_RECONNECT_ATTEMPTS).")
             return
         }
 
         reconnectAttempts++
         _sessionState.value = AudioSessionState.RECONNECTING
-        _errorMessage.value = "Koneksi terganggu. Menghubungkan ulang ($reconnectAttempts/$MAX_RECONNECT_ATTEMPTS)..."
-        Log.w(TAG, "Auto-reconnect attempt $reconnectAttempts/$MAX_RECONNECT_ATTEMPTS in progress (cause: $reason)")
+        _errorMessage.value = "Menghubungkan ulang ($reconnectAttempts/$MAX_RECONNECT_ATTEMPTS)..."
+        Log.w(TAG, "Auto-reconnect $reconnectAttempts/$MAX_RECONNECT_ATTEMPTS (cause: $reason)")
 
         reconnectJob?.cancel()
         reconnectJob = scope.launch(Dispatchers.IO) {
-            val backoffMs = (1000L * reconnectAttempts).coerceAtMost(4000L)
+            val backoffMs = (750L * reconnectAttempts).coerceAtMost(3500L)
             delay(backoffMs)
-            if (!isActive || isManualDisconnect.get()) return@launch
+            if (!isActive || isManualDisconnect.get() || originGen != activeGeneration.get()) return@launch
 
-            // Reset connection flags before reconnecting
+            closeSocketQuietly()
             isConnected.set(false)
             isConnectingOrConnected.set(false)
             isReadyForAudio.set(false)
@@ -225,16 +315,27 @@ class GeminiLiveClient(
         }
     }
 
-    private fun handleServerMessage(text: String, isReconnect: Boolean) {
+    private fun handleServerMessage(text: String, isReconnect: Boolean, myGen: Long) {
+        if (myGen != activeGeneration.get()) return
         try {
             val message = json.decodeFromString<LiveServerMessage>(text)
 
-            // Check for server error
+            // 0. Proactive GoAway notice from Google server -> reconnect cleanly after turn
+            if (message.goAway != null) {
+                Log.w(TAG, "Received GoAway notice (timeLeft=${message.goAway.timeLeft ?: message.goAway.timeRemaining})")
+                pendingGoAwayReconnect.set(true)
+                if (!isBuddyTurnActive && !isUserTurnActive) {
+                    performSeamlessGoAwayReconnect(myGen)
+                }
+                return
+            }
+
+            // Server error
             if (message.error != null) {
                 val err = "Server error ${message.error.code ?: ""}: ${message.error.message ?: "Unknown"}"
                 Log.e(TAG, err)
                 if (!isManualDisconnect.get() && reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
-                    triggerAutoReconnect(err)
+                    triggerAutoReconnect(err, myGen)
                 } else {
                     _errorMessage.value = err
                     _sessionState.value = AudioSessionState.ERROR
@@ -242,37 +343,33 @@ class GeminiLiveClient(
                 return
             }
 
-            // Check for sessionResumptionUpdate
+            // Session resumption token update
             message.sessionResumptionUpdate?.let { update ->
                 if (!update.newHandle.isNullOrBlank()) {
                     resumptionHandle = update.newHandle
-                    Log.d(TAG, "Saved session resumption handle: ${update.newHandle}")
                 }
             }
 
-            // Check for setupComplete
+            // Setup complete
             if (message.setupComplete != null) {
-                Log.d(TAG, "Received setupComplete from server! Ready for live conversation.")
+                Log.d(TAG, "setupComplete received (gen=$myGen). Ready for low-latency audio.")
                 isReadyForAudio.set(true)
                 _sessionState.value = AudioSessionState.LISTENING
                 reconnectAttempts = 0
                 _errorMessage.value = null
 
                 if (!isReconnect) {
-                    // Trigger Buddy to greet the user with spoken voice
                     sendGreetingPrompt()
                 } else {
-                    Log.d(TAG, "Resumed existing session without re-greeting.")
+                    Log.d(TAG, "Resumed session seamlessly without re-greeting.")
                 }
                 return
             }
 
-            // Check for server voice activity signals
+            // Server VAD signals
             message.voiceActivity?.type?.let { type ->
-                Log.d(TAG, "Server voiceActivity event: $type")
                 if (type == "ACTIVITY_START") {
                     if (_sessionState.value == AudioSessionState.BUDDY_SPEAKING) {
-                        Log.d(TAG, "Server detected user speech during Buddy turn -> barge-in")
                         onInterrupted()
                         isBuddyTurnActive = false
                     }
@@ -287,9 +384,8 @@ class GeminiLiveClient(
 
             val content = message.serverContent ?: return
 
-            // 1. Interruption handling (User barge-in detected by server)
+            // 1. Interruption handling (barge-in)
             if (content.interrupted == true) {
-                Log.d(TAG, "Server detected barge-in interruption!")
                 _sessionState.value = AudioSessionState.INTERRUPTED
                 isAwaitingFirstAudio = false
                 isBuddyTurnActive = false
@@ -304,7 +400,7 @@ class GeminiLiveClient(
                 return
             }
 
-            // 2. Incoming Audio Output
+            // 2. Incoming audio output
             val parts = content.modelTurn?.parts
             if (!parts.isNullOrEmpty()) {
                 for (part in parts) {
@@ -313,7 +409,7 @@ class GeminiLiveClient(
                         if (isAwaitingFirstAudio && lastUserTurnEndTimestamp > 0) {
                             val ttfa = System.currentTimeMillis() - lastUserTurnEndTimestamp
                             _metrics.value = _metrics.value.copy(timeToFirstAudioMs = ttfa)
-                            Log.d(TAG, "Time to First Audio (TTFA): ${ttfa}ms")
+                            Log.d(TAG, "TTFA: ${ttfa}ms")
                             isAwaitingFirstAudio = false
                         }
 
@@ -327,34 +423,34 @@ class GeminiLiveClient(
                 }
             }
 
-            // 3. Transcription handling (Turn-based accumulation into single bubbles)
+            // 3. Streaming transcriptions
             content.inputTranscription?.text?.let { userText ->
                 if (userText.isNotBlank()) {
-                    Log.d(TAG, "User input transcript: $userText")
                     appendTranscript("You", userText)
                 }
             }
 
             content.outputTranscription?.text?.let { buddyText ->
                 if (buddyText.isNotBlank()) {
-                    Log.d(TAG, "Buddy output transcript: $buddyText")
                     appendTranscript("Buddy", buddyText)
                 }
             }
 
             // 4. Turn complete
             if (content.turnComplete == true) {
-                Log.d(TAG, "Turn complete. Session listening for next input.")
                 _sessionState.value = AudioSessionState.LISTENING
                 isAwaitingFirstAudio = false
                 isBuddyTurnActive = false
 
-                // Finalize latest transcript entry if present
                 val current = _transcripts.value.toMutableList()
                 if (current.isNotEmpty() && !current.last().isFinal) {
                     val lastIdx = current.lastIndex
                     current[lastIdx] = current[lastIdx].copy(isFinal = true)
                     _transcripts.value = current
+                }
+
+                if (pendingGoAwayReconnect.getAndSet(false)) {
+                    performSeamlessGoAwayReconnect(myGen)
                 }
             }
         } catch (e: Exception) {
@@ -362,29 +458,31 @@ class GeminiLiveClient(
         }
     }
 
-    /**
-     * Sends a text message directly through the active Gemini Live WebSocket session.
-     * Buddy will process the text and respond with spoken audio + output transcript in the same session.
-     */
+    private fun performSeamlessGoAwayReconnect(originGen: Long) {
+        if (isManualDisconnect.get() || originGen != activeGeneration.get()) return
+        Log.d(TAG, "Performing proactive GoAway sessionResumption reconnect...")
+        closeSocketQuietly()
+        isConnected.set(false)
+        isConnectingOrConnected.set(false)
+        isReadyForAudio.set(false)
+        connectInternal(currentApiKey, currentVoiceName, isReconnect = true)
+    }
+
     fun sendTextMessage(text: String): Boolean {
         val trimmed = text.trim()
-        if (trimmed.isBlank() || !isConnected.get() || !isReadyForAudio.get() || webSocket == null) {
-            Log.w(TAG, "sendTextMessage ignored: session not ready or text blank")
+        val ws = webSocket
+        if (trimmed.isBlank() || !isConnected.get() || !isReadyForAudio.get() || ws == null) {
             return false
         }
 
-        try {
-            // Signal audio stream end if mic was previously active
+        return try {
             notifyAudioStreamEnd()
-
-            // Record user message into transcripts as a finalized turn
             val current = _transcripts.value.toMutableList()
             current.add(LiveTranscriptEntry(sender = "You", text = trimmed, isFinal = true))
             _transcripts.value = current
             isUserTurnActive = false
             isBuddyTurnActive = false
 
-            // Send LiveClientContentMessage over active WebSocket
             val textMsg = LiveClientContentMessage(
                 clientContent = LiveClientContent(
                     turns = listOf(
@@ -396,31 +494,24 @@ class GeminiLiveClient(
                     turnComplete = true
                 )
             )
-            val jsonStr = json.encodeToString(textMsg)
-            webSocket?.send(jsonStr)
-            Log.d(TAG, "Sent user text turn to Gemini Live: $trimmed")
-
-            _sessionState.value = AudioSessionState.PROCESSING
-            lastUserTurnEndTimestamp = System.currentTimeMillis()
-            isAwaitingFirstAudio = true
-            return true
+            val sent = ws.send(json.encodeToString(textMsg))
+            if (sent) {
+                _sessionState.value = AudioSessionState.PROCESSING
+                lastUserTurnEndTimestamp = System.currentTimeMillis()
+                isAwaitingFirstAudio = true
+            }
+            sent
         } catch (e: Exception) {
             Log.e(TAG, "Failed to send text message", e)
-            return false
+            false
         }
     }
 
-    /**
-     * Sends an in-call mode or exercise steering instruction directly over the active WebSocket,
-     * guiding Buddy to immediately adapt to mode transitions without reconnecting.
-     */
     fun sendSystemSteeringMessage(directive: String): Boolean {
-        if (!isConnected.get() || !isReadyForAudio.get() || webSocket == null) {
-            Log.w(TAG, "sendSystemSteeringMessage ignored: session not ready")
-            return false
-        }
+        val ws = webSocket
+        if (!isConnected.get() || !isReadyForAudio.get() || ws == null) return false
 
-        try {
+        return try {
             notifyAudioStreamEnd()
             val steeringMsg = LiveClientContentMessage(
                 clientContent = LiveClientContent(
@@ -433,44 +524,38 @@ class GeminiLiveClient(
                     turnComplete = true
                 )
             )
-            val jsonStr = json.encodeToString(steeringMsg)
-            webSocket?.send(jsonStr)
-            Log.d(TAG, "Sent system steering directive to Gemini Live: $directive")
-            _sessionState.value = AudioSessionState.PROCESSING
-            lastUserTurnEndTimestamp = System.currentTimeMillis()
-            isAwaitingFirstAudio = true
-            return true
+            val sent = ws.send(json.encodeToString(steeringMsg))
+            if (sent) {
+                _sessionState.value = AudioSessionState.PROCESSING
+                lastUserTurnEndTimestamp = System.currentTimeMillis()
+                isAwaitingFirstAudio = true
+            }
+            sent
         } catch (e: Exception) {
             Log.e(TAG, "Failed to send steering directive", e)
-            return false
+            false
         }
     }
 
-    /**
-     * Sends an initial turn to prompt Buddy to greet the user concisely upon connecting.
-     */
     private fun sendGreetingPrompt() {
-        if (!isConnected.get() || webSocket == null) return
+        val ws = webSocket
+        if (!isConnected.get() || ws == null) return
 
         try {
+            val promptText = currentGreetingPrompt
+                ?: "[SISTEM: Sapa user dengan hangat, ramah, natural, dan SANGAT SINGKAT (1 kalimat santai saja, maksimal 6-8 kata), misalnya: 'Hey! Good to hear you, what's up today?' atau 'Halo! Mau ngobrol santai apa hari ini?'.]"
             val greetingMsg = LiveClientContentMessage(
                 clientContent = LiveClientContent(
                     turns = listOf(
                         LiveClientTurn(
                             role = "user",
-                            parts = listOf(
-                                LiveTextPart(
-                                    text = "[SISTEM: Sapa user dengan SANGAT SINGKAT (1 kalimat santai saja, maksimal 5-7 kata), misalnya: 'Halo! Mau belajar atau ngobrol apa hari ini?' atau 'Hi! What would you like to practice today?'. Jangan buat pidato pembuka panjang.]"
-                                )
-                            )
+                            parts = listOf(LiveTextPart(text = promptText))
                         )
                     ),
                     turnComplete = true
                 )
             )
-            val jsonStr = json.encodeToString(greetingMsg)
-            webSocket?.send(jsonStr)
-            Log.d(TAG, "Sent greeting prompt to activate Buddy's voice.")
+            ws.send(json.encodeToString(greetingMsg))
             isAwaitingFirstAudio = true
             lastUserTurnEndTimestamp = System.currentTimeMillis()
         } catch (e: Exception) {
@@ -478,10 +563,6 @@ class GeminiLiveClient(
         }
     }
 
-    /**
-     * Appends streaming transcription chunks to the current turn's bubble,
-     * creating a new bubble only when the speaker changes or a new conversational turn starts.
-     */
     private fun appendTranscript(sender: String, text: String) {
         val current = _transcripts.value.toMutableList()
         val isSameTurn = if (sender == "Buddy") isBuddyTurnActive else isUserTurnActive
@@ -511,14 +592,11 @@ class GeminiLiveClient(
         if (!isConnected.get() || !isReadyForAudio.get()) return
 
         if (isSpeaking) {
-            // Avoid self-interruption from speaker acoustic leakage when Buddy is speaking.
-            // Let Google server-side VAD (interrupted == true) or manual barge-in button handle it.
             if (_sessionState.value == AudioSessionState.LISTENING || _sessionState.value == AudioSessionState.INTERRUPTED) {
                 _sessionState.value = AudioSessionState.USER_SPEAKING
             }
         } else {
             if (_sessionState.value == AudioSessionState.USER_SPEAKING) {
-                Log.d(TAG, "Client VAD: User finished speaking -> sending audioStreamEnd")
                 _sessionState.value = AudioSessionState.PROCESSING
                 lastUserTurnEndTimestamp = System.currentTimeMillis()
                 isAwaitingFirstAudio = true
@@ -529,45 +607,35 @@ class GeminiLiveClient(
     }
 
     fun notifyAudioStreamEnd() {
-        if (!isConnected.get() || !isReadyForAudio.get() || webSocket == null) return
+        val ws = webSocket
+        if (!isConnected.get() || !isReadyForAudio.get() || ws == null) return
 
         try {
             val streamEndInput = LiveRealtimeInput(
-                realtimeInput = LiveRealtimeInputPayload(
-                    audioStreamEnd = true
-                )
+                realtimeInput = LiveRealtimeInputPayload(audioStreamEnd = true)
             )
-            val jsonStr = json.encodeToString(streamEndInput)
-            webSocket?.send(jsonStr)
-            Log.d(TAG, "Sent audioStreamEnd signal to Gemini Live")
+            ws.send(json.encodeToString(streamEndInput))
         } catch (e: Exception) {
             Log.w(TAG, "Failed to send audioStreamEnd", e)
         }
     }
 
     fun sendAudioChunk(pcmChunk: ByteArray) {
-        if (!isConnected.get() || !isReadyForAudio.get() || webSocket == null) {
-            return
-        }
+        val ws = webSocket
+        if (!isConnected.get() || !isReadyForAudio.get() || ws == null) return
+        // Backpressure protection: drop frame instead of queuing stale audio during brief network hiccups
+        if (ws.queueSize() > MAX_WS_QUEUE_BYTES) return
 
         val base64 = Base64.encodeToString(pcmChunk, Base64.NO_WRAP)
-        val blob = LiveBlob(data = base64)
         val realtimeInput = LiveRealtimeInput(
-            realtimeInput = LiveRealtimeInputPayload(
-                audio = blob
-            )
+            realtimeInput = LiveRealtimeInputPayload(audio = LiveBlob(data = base64))
         )
-
-        val inputJson = json.encodeToString(realtimeInput)
-        webSocket?.send(inputJson)
-
-        _metrics.value = _metrics.value.copy(
-            chunksSent = _metrics.value.chunksSent + 1
-        )
+        if (ws.send(json.encodeToString(realtimeInput))) {
+            _metrics.value = _metrics.value.copy(chunksSent = _metrics.value.chunksSent + 1)
+        }
     }
 
     fun manualBargeIn() {
-        Log.d(TAG, "Manual barge-in triggered")
         isBuddyTurnActive = false
         isUserTurnActive = false
         val current = _transcripts.value.toMutableList()
@@ -581,7 +649,9 @@ class GeminiLiveClient(
     }
 
     fun disconnect() {
+        activeGeneration.incrementAndGet()
         isManualDisconnect.set(true)
+        pendingGoAwayReconnect.set(false)
         reconnectJob?.cancel()
         reconnectJob = null
         resumptionHandle = null
@@ -592,15 +662,9 @@ class GeminiLiveClient(
         messageProcessingJob?.cancel()
         messageProcessingJob = null
         while (incomingMessageChannel.tryReceive().isSuccess) {}
-        try {
-            webSocket?.close(1000, "User disconnected")
-        } catch (e: Exception) {
-            Log.w(TAG, "Error closing websocket", e)
-        }
-        webSocket = null
+        closeSocketQuietly()
         _sessionState.value = AudioSessionState.IDLE
         _errorMessage.value = null
-        Log.d(TAG, "Session disconnected")
+        Log.d(TAG, "Session cleanly disconnected")
     }
 }
-

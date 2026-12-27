@@ -14,8 +14,32 @@ data class LiveSetupConfig(
     val systemInstruction: LiveContent? = null,
     val inputAudioTranscription: LiveAudioTranscriptionConfig? = null,
     val outputAudioTranscription: LiveAudioTranscriptionConfig? = null,
+    val realtimeInputConfig: LiveRealtimeInputConfig? = null,
+    val contextWindowCompression: LiveContextWindowCompressionConfig? = null,
     val sessionResumption: LiveSessionResumptionConfig? = null
 )
+
+@Serializable
+data class LiveRealtimeInputConfig(
+    val automaticActivityDetection: LiveAutomaticActivityDetection? = null
+)
+
+@Serializable
+data class LiveAutomaticActivityDetection(
+    val disabled: Boolean? = null,
+    val startOfSpeechSensitivity: String? = null,
+    val prefixPaddingMs: Int? = null,
+    val endOfSpeechSensitivity: String? = null,
+    val silenceDurationMs: Int? = null
+)
+
+@Serializable
+data class LiveContextWindowCompressionConfig(
+    val slidingWindow: LiveSlidingWindow? = null
+)
+
+@Serializable
+class LiveSlidingWindow
 
 @Serializable
 data class LiveSessionResumptionConfig(
@@ -109,6 +133,7 @@ data class LiveSessionResumptionUpdate(
 
 @Serializable
 data class LiveGoAway(
+    val timeLeft: String? = null,
     val timeRemaining: String? = null
 )
 
@@ -159,5 +184,3 @@ data class LiveInlineData(
 data class LiveTranscription(
     val text: String? = null
 )
-
-

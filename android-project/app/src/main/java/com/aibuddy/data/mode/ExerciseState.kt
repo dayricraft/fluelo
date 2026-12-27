@@ -26,7 +26,8 @@ data class RoleplayScenario(
     val title: String,
     val userRole: String,
     val buddyRole: String,
-    val contextDescription: String
+    val contextDescription: String,
+    val tutorId: String? = null
 )
 
 @Serializable
